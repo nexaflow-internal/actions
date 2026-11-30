@@ -28,7 +28,7 @@ runs:
         mkdir -p "$RUNNER_TEMP/bin"
 
     - name: Download and verify crane
-      uses: nexaflow-internal/actions/wgetsum@v10
+      uses: nexaflow-internal/actions/wgetsum@v11
       with:
         url: https://github.com/google/go-containerregistry/releases/download/v${{ inputs.version }}/go-containerregistry_Linux_x86_64.tar.gz
         checksum: ${{ inputs.checksum }}

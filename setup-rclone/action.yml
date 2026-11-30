@@ -22,7 +22,7 @@ runs:
         command -v wget || { sudo apt-get update -qq || echo "::warning::apt-get update failed; retrying against cached lists"; sudo apt-get install -y --no-install-recommends wget; }
 
     - name: Download and verify rclone
-      uses: nexaflow-internal/actions/wgetsum@v10
+      uses: nexaflow-internal/actions/wgetsum@v11
       with:
         url: https://downloads.rclone.org/v${{ inputs.version }}/rclone-v${{ inputs.version }}-linux-amd64.zip
         checksum: ${{ inputs.checksum }}

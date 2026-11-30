@@ -44,7 +44,7 @@ jobs:
 
       - name: ensure wget
         run: |
-          command -v wget || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends wget; }
+          command -v wget || { sudo apt-get update -qq || echo "::warning::apt-get update failed; retrying against cached lists"; sudo apt-get install -y --no-install-recommends wget; }
 
       - name: wgetsum positive case
         uses: nexaflow-internal/actions/wgetsum@v0
@@ -220,7 +220,7 @@ jobs:
       - name: apk-upload-pool missing-object regression
         run: |
           set -euo pipefail
-          command -v jq >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends jq; }
+          command -v jq >/dev/null || { sudo apt-get update -qq || echo "::warning::apt-get update failed; retrying against cached lists"; sudo apt-get install -y --no-install-recommends jq; }
           bash tests/apk-upload-pool-missing-object.sh
 
   apk-index-sync:

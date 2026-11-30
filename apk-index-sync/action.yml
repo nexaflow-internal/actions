@@ -48,10 +48,10 @@ runs:
   using: composite
   steps:
     - name: Setup melange
-      uses: nexaflow-internal/actions/setup-melange@v11
+      uses: nexaflow-internal/actions/setup-melange@v12
 
     - name: Setup rclone
-      uses: nexaflow-internal/actions/setup-rclone@v11
+      uses: nexaflow-internal/actions/setup-rclone@v12
 
     - name: Publish index
       id: publish

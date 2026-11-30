@@ -36,7 +36,7 @@ runs:
 
     - name: Download and verify rclone
       if: steps.probe.outputs.ready != 'true'
-      uses: nexaflow-internal/actions/wgetsum@v11
+      uses: nexaflow-internal/actions/wgetsum@v12
       with:
         url: https://downloads.rclone.org/v${{ inputs.version }}/rclone-v${{ inputs.version }}-linux-amd64.zip
         checksum: ${{ inputs.checksum }}

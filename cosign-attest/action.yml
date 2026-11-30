@@ -28,7 +28,7 @@ runs:
   using: composite
   steps:
     - name: setup-cosign
-      uses: nexaflow-internal/actions/setup-cosign@v11
+      uses: nexaflow-internal/actions/setup-cosign@v12
 
     - name: Stage cosign keys in runner temp
       shell: bash

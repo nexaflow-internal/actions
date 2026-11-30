@@ -42,7 +42,7 @@ runs:
 
     - name: Download and verify crane
       if: steps.probe.outputs.ready != 'true'
-      uses: nexaflow-internal/actions/wgetsum@v11
+      uses: nexaflow-internal/actions/wgetsum@v12
       with:
         url: https://github.com/google/go-containerregistry/releases/download/v${{ inputs.version }}/go-containerregistry_Linux_x86_64.tar.gz
         checksum: ${{ inputs.checksum }}

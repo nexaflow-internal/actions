@@ -103,10 +103,10 @@ runs:
   using: composite
   steps:
     - name: Setup melange
-      uses: nexaflow-internal/actions/setup-melange@v11
+      uses: nexaflow-internal/actions/setup-melange@v12
 
     - name: Setup bubblewrap
-      uses: nexaflow-internal/actions/setup-bubblewrap@v11
+      uses: nexaflow-internal/actions/setup-bubblewrap@v12
 
     - name: Prepare signing key
       id: prepare-key

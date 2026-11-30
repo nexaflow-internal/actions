@@ -22,7 +22,7 @@ runs:
         command -v wget || { sudo apt-get update -qq || echo "::warning::apt-get update failed; retrying against cached lists"; sudo apt-get install -y --no-install-recommends wget; }
 
     - name: Download and verify melange
-      uses: nexaflow-internal/actions/wgetsum@v0
+      uses: nexaflow-internal/actions/wgetsum@v10
       with:
         url: https://github.com/chainguard-dev/melange/releases/download/v${{ inputs.version }}/melange_${{ inputs.version }}_linux_amd64.tar.gz
         checksum: ${{ inputs.checksum }}

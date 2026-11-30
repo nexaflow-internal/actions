@@ -28,7 +28,7 @@ runs:
         mkdir -p "$RUNNER_TEMP/bin"
 
     - name: Download and verify cosign
-      uses: nexaflow-internal/actions/wgetsum@v0
+      uses: nexaflow-internal/actions/wgetsum@v10
       with:
         url: https://github.com/sigstore/cosign/releases/download/v${{ inputs.version }}/cosign-linux-amd64
         checksum: ${{ inputs.checksum }}

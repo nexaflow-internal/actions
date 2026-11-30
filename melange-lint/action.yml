@@ -11,7 +11,7 @@ runs:
   using: composite
   steps:
     - name: Setup yam
-      uses: nexaflow-internal/actions/setup-yam@v1
+      uses: nexaflow-internal/actions/setup-yam@v10
 
     - name: Lint manifests
       shell: bash

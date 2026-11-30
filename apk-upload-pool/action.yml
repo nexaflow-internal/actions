@@ -22,10 +22,10 @@ runs:
   using: composite
   steps:
     - name: Setup melange
-      uses: nexaflow-internal/actions/setup-melange@v2
+      uses: nexaflow-internal/actions/setup-melange@v10
 
     - name: Setup rclone
-      uses: nexaflow-internal/actions/setup-rclone@v1
+      uses: nexaflow-internal/actions/setup-rclone@v10
 
     - name: Upload package apks
       shell: bash

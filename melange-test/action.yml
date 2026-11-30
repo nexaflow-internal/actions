@@ -62,11 +62,11 @@ runs:
   using: composite
   steps:
     - name: Setup melange
-      uses: nexaflow-internal/actions/setup-melange@f3d391cde5cedca53128e2df2720008ae92dd828
+      uses: nexaflow-internal/actions/setup-melange@v12
 
     - name: Setup bubblewrap
       if: inputs.runner == 'bubblewrap'
-      uses: nexaflow-internal/actions/setup-bubblewrap@9b997927532d84a1c21ca32fcac23a5a6285693c
+      uses: nexaflow-internal/actions/setup-bubblewrap@v12
 
     - name: Test package
       shell: bash

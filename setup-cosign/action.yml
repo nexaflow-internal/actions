@@ -42,7 +42,7 @@ runs:
 
     - name: Download and verify cosign
       if: steps.probe.outputs.ready != 'true'
-      uses: nexaflow-internal/actions/wgetsum@v11
+      uses: nexaflow-internal/actions/wgetsum@v12
       with:
         url: https://github.com/sigstore/cosign/releases/download/v${{ inputs.version }}/cosign-linux-amd64
         checksum: ${{ inputs.checksum }}

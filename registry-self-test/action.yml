@@ -25,7 +25,7 @@ runs:
       # Pin by full SHA: a relative ./setup-crane resolves against the caller's
       # workspace and breaks when this action is used from containers; @v5 does
       # not exist yet.
-      uses: nexaflow-internal/actions/setup-crane@v11
+      uses: nexaflow-internal/actions/setup-crane@v12
 
     - name: Verify image manifest
       shell: bash

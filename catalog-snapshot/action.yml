@@ -42,7 +42,7 @@ runs:
     - name: Setup rclone
       # Pin by full SHA: a relative ./setup-rclone would resolve against the
       # caller's workspace (e.g. containers), not this action's repository.
-      uses: nexaflow-internal/actions/setup-rclone@v11
+      uses: nexaflow-internal/actions/setup-rclone@v12
 
     - name: Stage and sync snapshot
       id: sync

@@ -21,12 +21,26 @@ outputs:
 runs:
   using: composite
   steps:
+    # Skip the CDN download when the toolchain image already provides apko.
+    - name: Detect preinstalled apko
+      id: probe
+      shell: bash
+      run: |
+        if command -v apko >/dev/null 2>&1 && apko version 2>/dev/null | grep -qF "${{ inputs.version }}"; then
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          echo "apko ${{ inputs.version }} already installed, skipping download"
+        else
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+        fi
+
     - name: Ensure wget
+      if: steps.probe.outputs.ready != 'true'
       shell: bash
       run: |
         command -v wget || { sudo apt-get update -qq || echo "::warning::apt-get update failed; retrying against cached lists"; sudo apt-get install -y --no-install-recommends wget; }
 
     - name: Download and verify apko
+      if: steps.probe.outputs.ready != 'true'
       uses: nexaflow-internal/actions/wgetsum@v11
       with:
         url: https://github.com/chainguard-dev/apko/releases/download/v${{ inputs.version }}/apko_${{ inputs.version }}_linux_amd64.tar.gz
@@ -35,6 +49,7 @@ runs:
         wget-flags: "-c --tries=3 --timeout=30"
 
     - name: Install apko
+      if: steps.probe.outputs.ready != 'true'
       shell: bash
       run: |
         set -euo pipefail
@@ -46,4 +61,6 @@ runs:
     - name: Expose apko version output
       id: version
       shell: bash
-      run: echo "version=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+      run: |
+        apko version | grep -qF "${{ inputs.version }}"
+        echo "version=${{ inputs.version }}" >> "$GITHUB_OUTPUT"

@@ -16,12 +16,29 @@ inputs:
 runs:
   using: composite
   steps:
+    # The toolchain image (actions-runner-toolchain) ships melange in
+    # /usr/local/bin — skip the GitHub CDN download when the pinned version
+    # is already present (CDN stalls silently for tens of minutes, see
+    # docs/ci-runner.md and the 2026-11-30 gate incident).
+    - name: Detect preinstalled melange
+      id: probe
+      shell: bash
+      run: |
+        if command -v melange >/dev/null 2>&1 && melange version 2>/dev/null | grep -qF "${{ inputs.version }}"; then
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          echo "melange ${{ inputs.version }} already installed, skipping download"
+        else
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+        fi
+
     - name: Ensure wget
+      if: steps.probe.outputs.ready != 'true'
       shell: bash
       run: |
         command -v wget || { sudo apt-get update -qq || echo "::warning::apt-get update failed; retrying against cached lists"; sudo apt-get install -y --no-install-recommends wget; }
 
     - name: Download and verify melange
+      if: steps.probe.outputs.ready != 'true'
       uses: nexaflow-internal/actions/wgetsum@v11
       with:
         url: https://github.com/chainguard-dev/melange/releases/download/v${{ inputs.version }}/melange_${{ inputs.version }}_linux_amd64.tar.gz
@@ -30,7 +47,12 @@ runs:
         wget-flags: "-c --tries=3 --timeout=30"
 
     - name: Install melange
+      if: steps.probe.outputs.ready != 'true'
       shell: bash
       run: |
         sudo tar xzf "$RUNNER_TEMP/melange.tar.gz" --strip-components=1 -C /usr/local/bin
         melange version
+
+    - name: Verify melange
+      shell: bash
+      run: melange version | grep -qF "${{ inputs.version }}"

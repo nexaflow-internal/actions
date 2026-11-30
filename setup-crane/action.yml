@@ -21,13 +21,27 @@ outputs:
 runs:
   using: composite
   steps:
+    # Skip the CDN download when the toolchain image already provides crane.
+    - name: Detect preinstalled crane
+      id: probe
+      shell: bash
+      run: |
+        if command -v crane >/dev/null 2>&1 && crane version 2>/dev/null | grep -qF "${{ inputs.version }}"; then
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          echo "crane ${{ inputs.version }} already installed, skipping download"
+        else
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+        fi
+
     - name: Ensure wget
+      if: steps.probe.outputs.ready != 'true'
       shell: bash
       run: |
         command -v wget || { sudo apt-get update -qq || echo "::warning::apt-get update failed; retrying against cached lists"; sudo apt-get install -y --no-install-recommends wget; }
         mkdir -p "$RUNNER_TEMP/bin"
 
     - name: Download and verify crane
+      if: steps.probe.outputs.ready != 'true'
       uses: nexaflow-internal/actions/wgetsum@v11
       with:
         url: https://github.com/google/go-containerregistry/releases/download/v${{ inputs.version }}/go-containerregistry_Linux_x86_64.tar.gz
@@ -36,6 +50,7 @@ runs:
         wget-flags: "-c --tries=3 --timeout=30"
 
     - name: Install crane
+      if: steps.probe.outputs.ready != 'true'
       shell: bash
       run: |
         set -euo pipefail

@@ -10,13 +10,31 @@ inputs:
 runs:
   using: composite
   steps:
+    # The toolchain image ships yam (built with the pinned Go) in /usr/local/bin.
+    # When present, skip both setup-go and the build entirely: setup-go's
+    # toolchain download from the GitHub CDN stalls silently for tens of
+    # minutes on this network (2026-11-30: 58m/61m/37m in one gate wave).
+    # NOTE: the image must be rebuilt when inputs.version changes.
+    - name: Detect preinstalled yam
+      id: probe
+      shell: bash
+      run: |
+        if command -v yam >/dev/null 2>&1; then
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          echo "yam already on PATH, skipping setup-go and build"
+        else
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+        fi
+
     - name: Install Go
+      if: steps.probe.outputs.ready != 'true'
       uses: actions/setup-go@v7
       with:
         go-version: '1.24'
         cache: false
 
     - name: Install yam
+      if: steps.probe.outputs.ready != 'true'
       shell: bash
       run: |
         mkdir -p "$RUNNER_TEMP/gobin"

@@ -21,13 +21,27 @@ outputs:
 runs:
   using: composite
   steps:
+    # Skip the CDN download when the toolchain image already provides cosign.
+    - name: Detect preinstalled cosign
+      id: probe
+      shell: bash
+      run: |
+        if command -v cosign >/dev/null 2>&1 && cosign version 2>/dev/null | grep -qF "${{ inputs.version }}"; then
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          echo "cosign ${{ inputs.version }} already installed, skipping download"
+        else
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+        fi
+
     - name: Ensure wget
+      if: steps.probe.outputs.ready != 'true'
       shell: bash
       run: |
         command -v wget || { sudo apt-get update -qq || echo "::warning::apt-get update failed; retrying against cached lists"; sudo apt-get install -y --no-install-recommends wget; }
         mkdir -p "$RUNNER_TEMP/bin"
 
     - name: Download and verify cosign
+      if: steps.probe.outputs.ready != 'true'
       uses: nexaflow-internal/actions/wgetsum@v11
       with:
         url: https://github.com/sigstore/cosign/releases/download/v${{ inputs.version }}/cosign-linux-amd64
@@ -36,6 +50,7 @@ runs:
         wget-flags: "-c --tries=3 --timeout=30"
 
     - name: Install cosign
+      if: steps.probe.outputs.ready != 'true'
       shell: bash
       run: |
         set -euo pipefail

@@ -1,0 +1,68 @@
+name: setup-grype
+description: Install anchore/grype into the runner temp directory and add it to PATH
+
+inputs:
+  version:
+    description: grype version to install (without the leading v)
+    required: false
+    default: 0.124.0
+  checksum:
+    description: |
+      SHA-256 checksum of grype_<version>_linux_amd64.tar.gz for the given version.
+      When overriding version, callers must pass the matching checksum.
+    required: false
+    default: eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe
+
+outputs:
+  version:
+    description: Installed grype version (without the leading v)
+    value: ${{ steps.version.outputs.version }}
+
+runs:
+  using: composite
+  steps:
+    # Skip the CDN download when the runner image already provides grype
+    # (same rationale as setup-melange: CDN stalls, docs/ci-runner.md).
+    - name: Detect preinstalled grype
+      id: probe
+      shell: bash
+      run: |
+        if command -v grype >/dev/null 2>&1 && grype version 2>/dev/null | grep -qF "${{ inputs.version }}"; then
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          echo "grype ${{ inputs.version }} already installed, skipping download"
+        else
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Ensure wget
+      if: steps.probe.outputs.ready != 'true'
+      shell: bash
+      run: |
+        command -v wget || { sudo apt-get update -qq || echo "::warning::apt-get update failed; retrying against cached lists"; sudo apt-get install -y --no-install-recommends wget; }
+        mkdir -p "$RUNNER_TEMP/bin"
+
+# setup-grype is brand new in this change: until the v14 tag is cut, only
+# @v14+ trees contain it (self-pins in pre-existing actions lag one major,
+# see the v12 pins merged in PR #5).
+    - name: Download and verify grype
+      if: steps.probe.outputs.ready != 'true'
+      uses: nexaflow-internal/actions/wgetsum@v13
+      with:
+        url: https://github.com/anchore/grype/releases/download/v${{ inputs.version }}/grype_${{ inputs.version }}_linux_amd64.tar.gz
+        checksum: ${{ inputs.checksum }}
+        output: ${{ runner.temp }}/grype.tar.gz
+        wget-flags: "-c --tries=3 --timeout=30"
+
+    - name: Install grype
+      if: steps.probe.outputs.ready != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        tar xzf "$RUNNER_TEMP/grype.tar.gz" -C "$RUNNER_TEMP/bin" grype
+        chmod +x "$RUNNER_TEMP/bin/grype"
+        echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+    - name: Expose grype version output
+      id: version
+      shell: bash
+      run: echo "version=${{ inputs.version }}" >> "$GITHUB_OUTPUT"

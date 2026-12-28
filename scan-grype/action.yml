@@ -1,0 +1,257 @@
+name: scan-grype
+description: |
+  Scan OCI images with grype by immutable digest. Expects a list of targets
+  (JSON array of {slug,name,ref}), resolves each ref through crane, writes
+  scan-<slug>.json / meta-<slug>.json reports plus a severity table in the
+  step summary. Registry credentials are staged into a temporary
+  DOCKER_CONFIG and scrubbed afterwards. Uploading the reports as a
+  workflow artifact is the caller's decision (naming/retention are
+  per-repo policy).
+
+# Policy stays in the caller: which images to scan and how to name/keep the
+# reports. Mechanism lives here: pinned toolchain, auth staging, digest
+# resolution, grype invocation, VEX config-file convention, summary.
+
+inputs:
+  targets:
+    description: |
+      JSON array of scan targets, one entry per immutable variant, e.g.
+      [{"slug":"jre-25","name":"jre","ref":"registry.nexaflow.by/nexaflow/jre:latest"}]
+      slug keys the report filenames and must be unique within the run;
+      name selects the optional VEX document (<vex-dir>/<name>.openvex.json).
+    required: true
+  registry-user:
+    description: Registry username for private pulls (empty for anonymous)
+    required: false
+    default: ''
+  registry-password:
+    description: Registry password for private pulls (empty for anonymous)
+    required: false
+    default: ''
+  registry-authority:
+    description: Registry host the credentials above are for
+    required: false
+    default: registry.nexaflow.by
+  config:
+    description: grype config file to pass as -c
+    required: false
+    default: .grype.yaml
+  vex-dir:
+    description: |
+      Directory of per-image OpenVEX documents (images/<name> scanned with
+      --vex <vex-dir>/<name>.openvex.json when the file exists). Empty
+      (default) scans the raw baseline without suppression.
+    required: false
+    default: ''
+  fail-on:
+    description: |
+      Grype severity gate (--fail-on), e.g. high. Empty (default) keeps the
+      job green on findings — a green run means "scanned", gating is a
+      caller decision.
+    required: false
+    default: ''
+  grype-args:
+    description: Extra raw grype arguments (simple space-separated flags)
+    required: false
+    default: ''
+  output-dir:
+    description: Directory the JSON reports are written to
+    required: false
+    default: out/scan
+  grype-version:
+    description: grype version (passed to setup-grype)
+    required: false
+    default: 0.124.0
+  grype-checksum:
+    description: SHA-256 of the grype tarball (passed to setup-grype)
+    required: false
+    default: eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe
+  crane-version:
+    description: crane version (passed to setup-crane)
+    required: false
+    default: 0.22.1
+  crane-checksum:
+    description: SHA-256 of the crane tarball (passed to setup-crane)
+    required: false
+    default: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+  dry-run:
+    description: Log the planned scans without installing tools or scanning
+    required: false
+    default: 'false'
+
+outputs:
+  report-dir:
+    description: Directory containing scan-*.json / meta-*.json
+    value: ${{ inputs.output-dir }}
+  scanned:
+    description: Number of images scanned successfully
+    value: ${{ steps.scan.outputs.scanned }}
+  failed:
+    description: Number of targets that failed (digest lookup or grype error)
+    value: ${{ steps.scan.outputs.failed }}
+
+runs:
+  using: composite
+  steps:
+    - name: Validate inputs
+      env:
+        TARGETS: ${{ inputs.targets }}
+        CONFIG: ${{ inputs.config }}
+        DRY_RUN: ${{ inputs.dry-run }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        printf '%s' "$TARGETS" | jq -e 'type=="array" and length>0 and (all(.[]; has("slug") and has("name") and has("ref")))' >/dev/null \
+          || { echo "::error::targets must be a non-empty JSON array of {slug,name,ref}" >&2; exit 1; }
+        dupes=$(printf '%s' "$TARGETS" | jq -r '[.[].slug] | group_by(.) | map(select(length>1) | .[0]) | join(",")')
+        [ -z "$dupes" ] || { echo "::error::duplicate slugs in targets: $dupes" >&2; exit 1; }
+        [ "$DRY_RUN" = "true" ] || test -f "$CONFIG" || { echo "::error::grype config $CONFIG not found" >&2; exit 1; }
+
+    # dry-run prints the plan and stops before any install/network work
+    # (same convention as apko-publish/cosign-attest).
+    - name: Dry-run plan
+      if: inputs.dry-run == 'true'
+      env:
+        TARGETS: ${{ inputs.targets }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        printf '%s' "$TARGETS" | jq -r '.[] | "dry-run: would crane digest \(.ref) then grype \(.slug)"'
+
+    - name: Setup grype
+      if: inputs.dry-run != 'true'
+      uses: nexaflow-internal/actions/setup-grype@v14
+      with:
+        version: ${{ inputs.grype-version }}
+        checksum: ${{ inputs.grype-checksum }}
+
+    - name: Setup crane
+      if: inputs.dry-run != 'true'
+      uses: nexaflow-internal/actions/setup-crane@v14
+      with:
+        version: ${{ inputs.crane-version }}
+        checksum: ${{ inputs.crane-checksum }}
+
+    # grype/crane pull OCI refs through the Docker keychain; stage creds the
+    # same way the publish pipeline stages them for cosign.
+    - name: Stage registry credentials
+      if: inputs.dry-run != 'true' && inputs.registry-user != ''
+      env:
+        REGISTRY_USER: ${{ inputs.registry-user }}
+        REGISTRY_PASSWORD: ${{ inputs.registry-password }}
+        AUTHORITY: ${{ inputs.registry-authority }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        cred_dir="$RUNNER_TEMP/scan-grype-auth"
+        mkdir -p "$cred_dir"
+        auth="$(printf '%s:%s' "$REGISTRY_USER" "$REGISTRY_PASSWORD" | base64 | tr -d '\n')"
+        printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$AUTHORITY" "$auth" > "$cred_dir/config.json"
+        chmod 600 "$cred_dir/config.json"
+        echo "DOCKER_CONFIG=$cred_dir" >> "$GITHUB_ENV"
+
+    - name: Scan targets
+      if: inputs.dry-run != 'true'
+      id: scan
+      env:
+        TARGETS: ${{ inputs.targets }}
+        CONFIG: ${{ inputs.config }}
+        VEX_DIR: ${{ inputs.vex-dir }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        GRYPE_ARGS: ${{ inputs.grype-args }}
+        OUTPUT_DIR: ${{ inputs.output-dir }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p "$OUTPUT_DIR"
+        : > "$RUNNER_TEMP/scan-failures.txt"
+        : > "$RUNNER_TEMP/scan-digests.tsv"
+        scanned=0
+        failed=0
+        printf '%s' "$TARGETS" | jq -c '.[]' > "$RUNNER_TEMP/scan-targets.ndjson"
+        while IFS= read -r row; do
+          slug=$(printf '%s' "$row" | jq -r '.slug')
+          name=$(printf '%s' "$row" | jq -r '.name')
+          ref=$(printf '%s' "$row" | jq -r '.ref')
+          digest=$(timeout 60s crane digest --platform linux/amd64 "$ref" 2>/dev/null || true)
+          if [[ "$digest" != sha256:* ]]; then
+            echo "crane digest lookup failed for $ref" >> "$RUNNER_TEMP/scan-failures.txt"
+            failed=$((failed+1))
+            continue
+          fi
+          # ${ref%:*} strips the tag; the digest is authoritative. Refs with
+          # a port in the host part are not expected by this convention.
+          target="${ref%:*}@${digest}"
+          args=(-c "$CONFIG" -o json)
+          [ -z "$FAIL_ON" ] || args+=(--fail-on "$FAIL_ON")
+          vex=""
+          if [ -n "$VEX_DIR" ] && [ -f "$VEX_DIR/$name.openvex.json" ]; then
+            vex="$VEX_DIR/$name.openvex.json"
+            args+=(--vex "$vex")
+          fi
+          [ -z "$GRYPE_ARGS" ] || args+=($GRYPE_ARGS)
+          echo "::group::$slug ($target)"
+          if grype "$target" "${args[@]}" > "$OUTPUT_DIR/scan-${slug}.json"; then
+            jq -n --arg ref "$ref" --arg digest "$digest" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+              '{image_ref: $ref, digest: $digest, built_at: $t}' > "$OUTPUT_DIR/meta-${slug}.json"
+            printf '%s\t%s\t%s\t%s\n' "$slug" "$ref" "$digest" "${vex:+yes}" >> "$RUNNER_TEMP/scan-digests.tsv"
+            scanned=$((scanned+1))
+          else
+            echo "grype scan failed for $target" >> "$RUNNER_TEMP/scan-failures.txt"
+            rm -f "$OUTPUT_DIR/scan-${slug}.json"
+            failed=$((failed+1))
+          fi
+          echo "::endgroup::"
+        done < "$RUNNER_TEMP/scan-targets.ndjson"
+        echo "scanned=$scanned" >> "$GITHUB_OUTPUT"
+        echo "failed=$failed" >> "$GITHUB_OUTPUT"
+
+    - name: Summary
+      if: inputs.dry-run != 'true' && always()
+      env:
+        VEX_DIR: ${{ inputs.vex-dir }}
+        OUTPUT_DIR: ${{ inputs.output-dir }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        [ -f "$RUNNER_TEMP/scan-digests.tsv" ] || : > "$RUNNER_TEMP/scan-digests.tsv"
+        {
+          echo '### grype scan'
+          echo
+          [ -n "$VEX_DIR" ] && echo "VEX documents: \`$VEX_DIR\` (per image, when present)" || echo "VEX: not applied (raw baseline)"
+          echo
+          echo '| image | digest | critical | high | medium | low |'
+          echo '|---|---|---:|---:|---:|---:|'
+          while IFS=$'\t' read -r slug ref digest _vex; do
+            f="$OUTPUT_DIR/scan-${slug}.json"
+            if [ -s "$f" ]; then
+              counts=$(jq -r '
+                def c($s): [.matches[]? | select(.vulnerability.severity == $s)] | length;
+                [c("Critical"), c("High"), c("Medium"), c("Low")] | @tsv' "$f")
+              IFS=$'\t' read -r crit high med low <<<"$counts"
+              echo "| $slug | ${digest:0:19}… | $crit | $high | $med | $low |"
+            else
+              echo "| $slug | — | failed | | | |"
+            fi
+          done < "$RUNNER_TEMP/scan-digests.tsv"
+          if [ -s "$RUNNER_TEMP/scan-failures.txt" ]; then
+            echo
+            echo "**Failures:**"
+            sed 's/^/- /' "$RUNNER_TEMP/scan-failures.txt"
+          fi
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Fail on scan errors
+      if: inputs.dry-run != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ -s "$RUNNER_TEMP/scan-failures.txt" ]; then
+          awk '{print "::error::" $0}' "$RUNNER_TEMP/scan-failures.txt"
+          exit 1
+        fi
+
+    - name: Scrub credentials
+      if: always()
+      shell: bash
+      run: rm -rf "$RUNNER_TEMP/scan-grype-auth" || true

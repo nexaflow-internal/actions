@@ -1,0 +1,5 @@
+# ARC runner labels — same debt as nexaflow-internal/containers. Without this
+# file actionlint flags every `runs-on: nexaflow-default` as unknown.
+self-hosted-runner:
+  labels:
+    - nexaflow-default

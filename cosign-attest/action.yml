@@ -1,5 +1,5 @@
 name: cosign-attest
-description: Sign an image, attest its SPDX SBOM with cosign, then verify both
+description: Sign an image, attest its SPDX SBOM (and optionally an OpenVEX document) with cosign, then verify both
 
 inputs:
   image-ref:
@@ -15,6 +15,10 @@ inputs:
     description: Path to the SPDX SBOM document to attest
     required: false
     default: out/sbom-x86_64.spdx.json
+  vex-path:
+    description: Path to a bare OpenVEX document to attach as an openvex attestation. When empty (default) the action behaves exactly as v13 — SBOM only.
+    required: false
+    default: ''
   password:
     description: Password for the encrypted private key (pass from secrets; not needed for dry-run)
     required: false
@@ -50,6 +54,7 @@ runs:
         COSIGN_PASSWORD: ${{ inputs.password }}
         IMAGE_REF: ${{ inputs.image-ref }}
         SBOM_PATH: ${{ inputs.sbom-path }}
+        VEX_PATH: ${{ inputs.vex-path }}
         DRY_RUN: ${{ inputs.dry-run }}
       run: |
         set -euo pipefail
@@ -73,6 +78,22 @@ runs:
           printf '%s\n' "$verify_att_cmd"
         } > "$cmds_file"
 
+        # Optional OpenVEX attestation. When vex-path is empty this step is
+        # byte-for-byte v13 (SBOM only): no extra lines in the plan, no extra
+        # commands executed. The openvex alias maps to predicate type
+        # https://openvex.dev/ns in the registry. Rekor/tlog behaviour is kept
+        # in lockstep with the SBOM attest above: no --tlog-upload/--no-upload
+        # flag, so cosign v2 uploads to Rekor by default and the caller's
+        # COSIGN_YES confirms the non-interactive upload (see the job env).
+        if [[ -n "$VEX_PATH" ]]; then
+          vex_attest_cmd="cosign attest --key $key --type openvex --predicate $VEX_PATH $IMAGE_REF"
+          vex_verify_cmd="cosign verify-attestation --key $pub --type openvex $IMAGE_REF"
+          {
+            printf '%s\n' "$vex_attest_cmd"
+            printf '%s\n' "$vex_verify_cmd"
+          } >> "$cmds_file"
+        fi
+
         echo "cosign-attest: planned commands:"
         cat "$cmds_file"
 
@@ -87,6 +108,15 @@ runs:
         cosign attest --key "$key" --type "$predicate_type" --predicate "$SBOM_PATH" "$IMAGE_REF"
         cosign verify --key "$pub" "$IMAGE_REF"
         cosign verify-attestation --key "$pub" --type "$predicate_type" "$IMAGE_REF"
+
+        if [[ -n "$VEX_PATH" ]]; then
+          if [[ ! -s "$VEX_PATH" ]]; then
+            echo "::error::vex-path is set but the file is missing or empty: $VEX_PATH" >&2
+            exit 1
+          fi
+          cosign attest --key "$key" --type openvex --predicate "$VEX_PATH" "$IMAGE_REF"
+          cosign verify-attestation --key "$pub" --type openvex "$IMAGE_REF"
+        fi
 
     - name: Remove staged private key
       if: always()

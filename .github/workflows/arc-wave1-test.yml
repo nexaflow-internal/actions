@@ -809,10 +809,45 @@ jobs:
           printf '%s\n' "$cmd" | grep -F -- 'out/sbom-x86_64.spdx.json'
           # Never the bare `spdx` shorthand.
           ! printf '%s\n' "$cmd" | grep -F -- '--type spdx'
+          # Backward compatibility: with no vex-path the action is SBOM-only,
+          # identical to v13 — no openvex attestation is planned.
+          ! printf '%s\n' "$cmd" | grep -F -- '--type openvex'
           # No command was executed: the unresolvable registry.invalid ref and
           # the staged execution marker prove no sign/attest/verify ran.
           test ! -e "$RUNNER_TEMP/cosign-attest-executed"
-          echo "cosign-attest: dry-run assertions OK (no network writes)"
+          echo "cosign-attest: dry-run assertions OK (no network writes, v13-compatible without vex-path)"
+
+      - name: cosign-attest dry run with vex-path
+        id: cosign-attest-vex
+        uses: ./cosign-attest
+        with:
+          image-ref: registry.invalid/nexaflow/hello:ci-test
+          signing-key: ${{ runner.temp }}/cosign-attest-keys/cosign.key
+          verify-key: ${{ runner.temp }}/cosign-attest-keys/cosign.pub
+          sbom-path: out/sbom-x86_64.spdx.json
+          vex-path: tests/fixtures/snapshot/vex/jre.openvex.json
+          password: throwaway-password
+          dry-run: 'true'
+
+      - name: verify vex-path commands and no network writes
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmdfile="$RUNNER_TEMP/cosign-attest-commands.txt"
+          test -f "$cmdfile"
+          cmd="$(cat "$cmdfile")"
+          echo "$cmd"
+          # The SBOM plan is still present (VEX is additive, not a replacement).
+          printf '%s\n' "$cmd" | grep -F -- '--type https://spdx.dev/Document'
+          # OpenVEX attest + verify are planned with the `openvex` alias, which
+          # cosign maps to predicate type https://openvex.dev/ns in the registry.
+          printf '%s\n' "$cmd" | grep -F -- 'cosign attest --key' | grep -F -- '--type openvex --predicate tests/fixtures/snapshot/vex/jre.openvex.json'
+          printf '%s\n' "$cmd" | grep -F -- 'cosign verify-attestation --key' | grep -F -- '--type openvex'
+          # Not the full URI as the attest --type (must be the alias).
+          ! printf '%s\n' "$cmd" | grep -F -- '--type https://openvex.dev/ns'
+          # No execution against the unresolvable ref.
+          test ! -e "$RUNNER_TEMP/cosign-attest-executed"
+          echo "cosign-attest: vex-path dry-run assertions OK (openvex planned, no network writes)"
 
       - name: remove throwaway cosign keys
         if: always()

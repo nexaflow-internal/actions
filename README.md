@@ -4,32 +4,57 @@ Public collection of GitHub Actions used by nexaflow CI. The set is a selective 
 
 ## Actions
 
-| Action | Origin | Published as |
+| Action | Origin | Purpose |
 | --- | --- | --- |
-| [`wgetsum`](wgetsum/) | copied from `chainguard-dev/actions@805da2efdffdc42b8afd8880e575a48b471ef544` | `nexaflow-internal/actions/wgetsum@v0` |
-| [`setup-go`](setup-go/) | nexaflow | `nexaflow-internal/actions/setup-go@v1` |
-| [`setup-yam`](setup-yam/) | nexaflow; wraps `chainguard-dev/yam` (yam `v0.2.69`) | `nexaflow-internal/actions/setup-yam@v1` |
-| [`setup-rclone`](setup-rclone/) | nexaflow; downloads rclone via `wgetsum` (rclone `1.60.1`) | `nexaflow-internal/actions/setup-rclone@v1` |
-| [`setup-melange`](setup-melange/) | nexaflow; installs `chainguard-dev/melange` (melange `0.64.0`) | `nexaflow-internal/actions/setup-melange@v2` |
-| [`setup-bubblewrap`](setup-bubblewrap/) | nexaflow | `nexaflow-internal/actions/setup-bubblewrap@v2` |
-| [`melange-build`](melange-build/) | nexaflow; replaces `make ci/build` | `nexaflow-internal/actions/melange-build@v2` |
+| [`wgetsum`](wgetsum/) | copied from `chainguard-dev/actions@805da2efdffdc42b8afd8880e575a48b471ef544` | Download a file with wget and verify its checksum |
+| [`setup-go`](setup-go/) | nexaflow | Install Go and configure GOBIN under the runner temp directory |
+| [`setup-yam`](setup-yam/) | nexaflow; wraps `chainguard-dev/yam` | Install yam |
+| [`setup-rclone`](setup-rclone/) | nexaflow; installs upstream rclone via `wgetsum` | Install rclone |
+| [`setup-apko`](setup-apko/) | nexaflow; installs `chainguard-dev/apko` | Install apko |
+| [`setup-melange`](setup-melange/) | nexaflow; installs `chainguard-dev/melange` | Install melange |
+| [`setup-bubblewrap`](setup-bubblewrap/) | nexaflow | Install bubblewrap and verify user-namespace support |
+| [`setup-cosign`](setup-cosign/) | nexaflow; installs `sigstore/cosign` | Install cosign |
+| [`setup-crane`](setup-crane/) | nexaflow; installs `google/go-containerregistry` crane | Install crane |
+| [`setup-grype`](setup-grype/) | nexaflow; installs `anchore/grype` | Install grype |
+| [`melange-build`](melange-build/) | nexaflow; replaces `make ci/build` | Build and index one melange package |
+| [`melange-lint`](melange-lint/) | nexaflow; replaces `make ci/lint` | Lint all melange manifests |
+| [`melange-test`](melange-test/) | nexaflow | Test one already-built melange package |
+| [`apko-publish`](apko-publish/) | nexaflow | Build and publish an apko image to an OCI registry |
+| [`cosign-attest`](cosign-attest/) | nexaflow | Sign an image, attest its SPDX SBOM, then verify both |
+| [`registry-self-test`](registry-self-test/) | nexaflow | Verify a published image manifest is retrievable (crane) |
+| [`scan-grype`](scan-grype/) | nexaflow | Scan images by immutable digest with grype; JSON reports + step summary |
+| [`apk-upload-pool`](apk-upload-pool/) | nexaflow; replaces `make ci/upload-pool` | Publish built apks to the S3 pool |
+| [`apk-index-sync`](apk-index-sync/) | nexaflow | Publish the apk pool into a signed APKINDEX |
+| [`apk-publish-index`](apk-publish-index/) | nexaflow; replaces `make ci/publish-index` | Publish the apk pool into a signed APKINDEX |
+| [`apk-reconcile`](apk-reconcile/) | nexaflow; replaces `make ci/reconcile` | Read-only nightly pool/index invariant check |
+| [`catalog-snapshot`](catalog-snapshot/) | nexaflow | Stage and sync the frozen catalog snapshot to Garage |
+
+## Versioning
+
+All actions are published from this single repository under one moving major
+tag: every tag (`v12`, `v13`, …) contains the whole tree, so any action can be
+referenced as `nexaflow-internal/actions/<name>@vN`. The highest tag is the
+current release. Internal self-references between actions deliberately lag
+one major (e.g. the v13 tree references `wgetsum@v12`); exceptions are new
+actions that must pin at least the tag in which they first appear — at merge
+time of this table, `scan-grype`/`setup-grype` pin `@v14`. Documentation/CI-only
+changes after a tag are not republished.
+
+Note that `wgetsum` shells out to `wget`, so the runner must have `wget`
+installed.
+
+## Usage
+
+```yaml
+- uses: nexaflow-internal/actions/wgetsum@v13
+- uses: nexaflow-internal/actions/setup-grype@v14
+- uses: nexaflow-internal/actions/scan-grype@v14
+  with:
+    targets: ${{ steps.targets.outputs.json }}   # JSON array of {slug,name,ref}
+    registry-user: ${{ secrets.REGISTRY_USER }}
+    registry-password: ${{ secrets.REGISTRY_PASSWORD }}
+```
 
 ## Attribution
 
 `wgetsum/action.yaml` and `wgetsum/README.md` were copied from [chainguard-dev/actions](https://github.com/chainguard-dev/actions) at the pinned commit `805da2efdffdc42b8afd8880e575a48b471ef544`. Only the usage examples in the copied README were retargeted to this repository; the action code is unchanged. Upstream is licensed under Apache License 2.0, preserved verbatim in [LICENSE](LICENSE). The remaining actions are nexaflow-authored; `setup-yam` and `setup-melange` install upstream Chainguard tools rather than copying their code.
-
-## Usage
-
-Published actions are referenced as:
-
-```yaml
-- uses: nexaflow-internal/actions/wgetsum@v0
-- uses: nexaflow-internal/actions/setup-go@v1
-- uses: nexaflow-internal/actions/setup-yam@v1
-- uses: nexaflow-internal/actions/setup-rclone@v1
-- uses: nexaflow-internal/actions/setup-melange@v2
-- uses: nexaflow-internal/actions/setup-bubblewrap@v2
-- uses: nexaflow-internal/actions/melange-build@v2
-```
-
-`wgetsum` remains pinned to `v0` to preserve the upstream import; `setup-go`, `setup-yam` and `setup-rclone` use `v1`; `setup-melange`, `setup-bubblewrap` and `melange-build` share `v2`. Documentation/CI-only changes after a tag are not republished. Note that `wgetsum` shells out to `wget`, so the runner must have `wget` installed.

@@ -15,6 +15,8 @@ on:
       - 'setup-cosign/**'
       - 'cosign-attest/**'
       - 'setup-crane/**'
+      - 'setup-grype/**'
+      - 'scan-grype/**'
       - 'registry-self-test/**'
       - 'setup-bubblewrap/**'
       - 'apko-publish/**'
@@ -722,6 +724,72 @@ jobs:
           test "$out" = "$SETUP_CRANE_VERSION"
           test "$SETUP_CRANE_VERSION" = "0.22.1"
           echo "setup-crane: version output matches crane version ($SETUP_CRANE_VERSION)"
+
+  setup-grype:
+    runs-on: nexaflow-default
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: setup-grype
+        id: setup-grype
+        uses: ./setup-grype
+
+      - name: verify setup-grype
+        shell: bash
+        env:
+          SETUP_GRYPE_VERSION: ${{ steps.setup-grype.outputs.version }}
+        run: |
+          set -euo pipefail
+          command -v grype
+          grype version | grep -qF "$SETUP_GRYPE_VERSION"
+          test "$SETUP_GRYPE_VERSION" = "0.124.0"
+          echo "setup-grype: version output matches grype version ($SETUP_GRYPE_VERSION)"
+
+  scan-grype:
+    runs-on: nexaflow-default
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      # Dry-run only: this repo is public and carries no registry secrets,
+      # live scans against registry.nexaflow.by are exercised downstream
+      # (containers publish.yml `scan` job / scan-periodic).
+      - name: scan-grype dry run
+        id: dry
+        uses: ./scan-grype
+        with:
+          targets: |
+            [{"slug":"hello","name":"hello","ref":"registry.invalid/nexaflow/hello:ci-test"}]
+          dry-run: 'true'
+
+      - name: verify dry-run skipped installs and scanning
+        shell: bash
+        env:
+          SCANNED: ${{ steps.dry.outputs.scanned }}
+        run: |
+          set -euo pipefail
+          # The scan step is gated off in dry-run mode: no counts were produced
+          # and no report directory was created.
+          test -z "$SCANNED"
+          test ! -e out/scan
+          echo "scan-grype: dry-run OK (no scan executed, no reports written)"
+
+      - name: scan-grype rejects duplicate slugs
+        id: negative
+        continue-on-error: true
+        uses: ./scan-grype
+        with:
+          targets: |
+            [{"slug":"dup","name":"a","ref":"r/a:1"},{"slug":"dup","name":"b","ref":"r/b:1"}]
+          dry-run: 'true'
+
+      - name: verify negative case failed
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${{ steps.negative.outcome }}" = "failure"
+          echo "scan-grype: duplicate-slug validation OK"
 
   apko-publish:
     runs-on: nexaflow-default

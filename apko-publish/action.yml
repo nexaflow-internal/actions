@@ -1,13 +1,31 @@
 name: apko-publish
-description: Build and publish an apko image directly to an OCI registry (replaces docker load/tag/push)
+description: Build and publish an apko image directly to an OCI registry (replaces docker load/tag/push); one build can publish the primary tag plus any number of alias tags (all refs point at the same digest by construction)
 
 inputs:
   config:
     description: Path to the apko YAML configuration
     required: true
   image-ref:
-    description: Fully qualified target image reference (registry/repository:tag)
+    description: Fully qualified target image reference (registry/repository:tag); the primary tag of the build
     required: true
+  additional-tags:
+    description: >-
+      Optional alias tags to publish from the SAME build, one per line (bare
+      tags only, no repository part: "25\n25.0\nlatest"). apko builds once and
+      points every tag at the identical index-manifest digest — aliases are
+      registry pointers, never a second build. Empty (default) behaves exactly
+      as v13: single-tag publish.
+    required: false
+    default: ''
+  source-date-epoch:
+    description: >-
+      Optional ASCII integer (e.g. the git commit timestamp) exported as
+      SOURCE_DATE_EPOCH so apko stamps the build deterministically. Passing the
+      same value in every workflow that builds one config makes the digests
+      comparable across jobs (e.g. CI temp tag vs prod publish).
+      apko 1.4.17: the env variable always overwrites any build-date flag.
+    required: false
+    default: ''
   arch:
     description: Architecture passed to apko publish
     required: false
@@ -34,11 +52,14 @@ inputs:
 
 outputs:
   digest:
-    description: Published image digest (sha256:...)
+    description: Published image digest (sha256:...) — all published refs resolve to it
     value: ${{ steps.publish.outputs.digest }}
   image-ref:
     description: Target image reference passed to apko
     value: ${{ steps.publish.outputs.image-ref }}
+  published-refs:
+    description: JSON array of every reference published by this build (primary + aliases)
+    value: ${{ steps.publish.outputs.published-refs }}
   sbom-path:
     description: Directory containing the generated SPDX SBOMs
     value: ${{ steps.publish.outputs.sbom-path }}
@@ -57,6 +78,8 @@ runs:
       env:
         CONFIG: ${{ inputs.config }}
         IMAGE_REF: ${{ inputs.image-ref }}
+        ADDITIONAL_TAGS: ${{ inputs.additional-tags }}
+        SOURCE_DATE_EPOCH_IN: ${{ inputs.source-date-epoch }}
         ARCH: ${{ inputs.arch }}
         SBOM_PATH: ${{ inputs.sbom-path }}
         REPO_BASE: ${{ inputs.apk-repo-base-url }}
@@ -74,24 +97,66 @@ runs:
         base="${REPO_BASE%/}"
         [ -n "$base" ] || { echo "apko-publish: apk-repo-base-url is required" >&2; exit 2; }
 
+        # The primary must be a tag reference: aliases are derived from its
+        # repository part, and apko needs a writable tag context.
+        case "$IMAGE_REF" in
+          *@*) { echo "apko-publish: image-ref must be a tag reference, not a digest: $IMAGE_REF" >&2; exit 2; };;
+        esac
+        [[ "${IMAGE_REF##*/}" == *:* ]] || { echo "apko-publish: image-ref must be tag-qualified (registry/repository:tag): $IMAGE_REF" >&2; exit 2; }
+        repo="${IMAGE_REF%:*}"
+        primary_tag="${IMAGE_REF##*:}"
+
+        # Build the full ref list: primary first (apko derives the per-arch
+        # image context from tags[0]), then aliases. apko publish takes
+        # "<config> <tag...>" and pushes one manifest referenced by all tags,
+        # so alias == pointer, never a second build. Aliases must be bare OCI
+        # tags (same repository by design): no '/', no ':', no '@'.
+        refs=("$IMAGE_REF")
+        seen_tags=" $primary_tag "
+        while IFS= read -r t; do
+          t="${t#"${t%%[![:space:]]*}"}"; t="${t%"${t##*[![:space:]]}"}"
+          [ -n "$t" ] || continue
+          [[ "$t" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]] || { echo "apko-publish: additional-tags must be bare tags (no repository/digest): '$t'" >&2; exit 2; }
+          case "$seen_tags" in
+            *" $t "*) { echo "apko-publish: duplicate tag '$t' in additional-tags" >&2; exit 2; };;
+          esac
+          seen_tags="$seen_tags$t "
+          refs+=("$repo:$t")
+        done < <(printf '%s\n' "$ADDITIONAL_TAGS" | tr ',' '\n')
+
+        # SOURCE_DATE_EPOCH: apko 1.4.17 reads the env var and it overrides any
+        # build-date flag; ASCII integer only. When the same value reaches every
+        # job that builds one config, digests become comparable across builds
+        # (CI temp tag vs prod publish), which is what makes the rebuild of D-1
+        # verifiable instead of hopeful.
+        if [ -n "$SOURCE_DATE_EPOCH_IN" ]; then
+          [[ "$SOURCE_DATE_EPOCH_IN" =~ ^[0-9]+$ ]] || { echo "apko-publish: source-date-epoch must be an ASCII integer: '$SOURCE_DATE_EPOCH_IN'" >&2; exit 2; }
+        fi
+
+        refs_file="${RUNNER_TEMP:-/tmp}/apko-image-refs.txt"
         flags=(
           --arch "$ARCH"
           --repository-append "$base/main"
           --repository-append "$base/bootstrap/stage3"
           --keyring-append "$base/keyring/nexaflow.rsa.pub"
           --sbom-path "$SBOM_PATH"
+          --image-refs "$refs_file"
         )
 
         # Print the fully expanded command. The same text is written to the
         # runner temp dir so a test step can assert the exact wiring.
-        cmd="apko publish --arch $ARCH --repository-append $base/main --repository-append $base/bootstrap/stage3 --keyring-append $base/keyring/nexaflow.rsa.pub --sbom-path $SBOM_PATH $CONFIG $IMAGE_REF"
+        cmd_args=(apko publish "${flags[@]}" "$CONFIG" "${refs[@]}")
+        cmd="$(printf '%s ' "${cmd_args[@]}")"; cmd="${cmd% }"
         echo "$cmd"
         printf '%s\n' "$cmd" > "${RUNNER_TEMP:-/tmp}/apko-publish-command.txt"
+
+        published_refs="$(printf '%s\n' "${refs[@]}" | jq -R . | jq -s -c .)"
 
         if [ "$DRY_RUN" = "true" ]; then
           echo "apko-publish: dry run — no credentials, no push, no SBOM check"
           echo "digest=sha256:0000000000000000000000000000000000000000000000000000000000000000" >> "$GITHUB_OUTPUT"
           echo "image-ref=$IMAGE_REF" >> "$GITHUB_OUTPUT"
+          echo "published-refs=$published_refs" >> "$GITHUB_OUTPUT"
           echo "sbom-path=$SBOM_PATH" >> "$GITHUB_OUTPUT"
           exit 0
         fi
@@ -113,13 +178,14 @@ runs:
         printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$registry_host" "$auth" > "$cred_dir/config.json"
         chmod 600 "$cred_dir/config.json"
         export DOCKER_CONFIG="$cred_dir"
+        [ -n "$SOURCE_DATE_EPOCH_IN" ] && export SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH_IN"
 
         # apko moves SBOM files into this directory; it does not create it.
         mkdir -p "$SBOM_PATH"
 
-        echo "apko-publish: publishing $IMAGE_REF"
+        echo "apko-publish: publishing ${#refs[@]} ref(s): ${refs[*]}"
         set +e
-        apko publish "${flags[@]}" "$CONFIG" "$IMAGE_REF" 2>&1 | tee "$out_file"
+        apko publish "${flags[@]}" "$CONFIG" "${refs[@]}" 2>&1 | tee "$out_file"
         rc=${PIPESTATUS[0]}
         set -e
         [ "$rc" -eq 0 ] || { echo "apko-publish: apko publish failed (rc=$rc)" >&2; exit "$rc"; }
@@ -129,12 +195,21 @@ runs:
         shopt -u nullglob
         [ "${#sboms[@]}" -gt 0 ] || { echo "apko-publish: no SBOM found in $SBOM_PATH after publish" >&2; exit 1; }
 
-        digest_ref="$(grep -Eo '[^[:space:]]+@sha256:[0-9a-f]{64}' "$out_file" | tail -1 || true)"
+        # Preferred: apko's own --image-refs output. PublishCmd writes the
+        # per-arch refs and appends the final index digest as the LAST line, so
+        # tail -1 is the digest every published tag resolves to. Fallback: the
+        # historical stdout scrape.
+        digest_ref=""
+        if [ -s "$refs_file" ]; then
+          digest_ref="$(grep -Eo '[^[:space:]]+@sha256:[0-9a-f]{64}' "$refs_file" | tail -1 || true)"
+        fi
+        [ -n "$digest_ref" ] || digest_ref="$(grep -Eo '[^[:space:]]+@sha256:[0-9a-f]{64}' "$out_file" | tail -1 || true)"
         [ -n "$digest_ref" ] || { echo "apko-publish: could not parse digest from apko output" >&2; exit 1; }
         digest="${digest_ref##*@}"
         [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "apko-publish: malformed digest: $digest" >&2; exit 1; }
 
         echo "digest=$digest" >> "$GITHUB_OUTPUT"
         echo "image-ref=$IMAGE_REF" >> "$GITHUB_OUTPUT"
+        echo "published-refs=$published_refs" >> "$GITHUB_OUTPUT"
         echo "sbom-path=$SBOM_PATH" >> "$GITHUB_OUTPUT"
-        echo "apko-publish: published $digest (SBOM: ${sboms[0]})"
+        echo "apko-publish: published $digest for ${#refs[@]} ref(s) (SBOM: ${sboms[0]})"

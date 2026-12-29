@@ -23,10 +23,45 @@ inputs:
     description: Password for the encrypted private key (pass from secrets; not needed for dry-run)
     required: false
     default: ''
+  tlog:
+    description: >-
+      Upload each signature/attestation to the Rekor transparency log and request the
+      offline-verifiable evidence bundle. cosign v3 defaults to true; set false to keep
+      signing purely registry-local. Keep true for a third-party, tamper-evident witness
+      of "this key attested this digest at this time".
+    required: false
+    default: 'true'
+  rekor-url:
+    description: >-
+      Rekor instance to notarize against. Empty = cosign default public good instance
+      (https://rekor.sigstore.dev). Point at a self-hosted Rekor for a private witness.
+    required: false
+    default: ''
+  bundle-dir:
+    description: >-
+      Directory where the Sigstore bundle files (containing the Rekor tlog entries) are
+      written for the caller to publish as an artifact / feed the status portal.
+    required: false
+    default: out/cosign-bundles
+  artifact-name:
+    description: Basename for the bundle files (sign + attestation bundles are suffixed).
+    required: false
+    default: image
   dry-run:
     description: Print the exact commands without executing them or writing to the registry
     required: false
     default: 'false'
+
+outputs:
+  tlog-entries:
+    description: >-
+      JSON array of the Rekor entries created for this image, each
+      {kind, logIndex, logId, integratedTime, bundle}. Empty [] when tlog=false or the
+      log is unreachable. logIndex+logId are the offline-verifiable witness pointers.
+    value: ${{ steps.attest.outputs.tlog-entries }}
+  bundle-dir:
+    description: Directory containing the written Sigstore bundle files.
+    value: ${{ inputs.bundle-dir }}
 
 runs:
   using: composite
@@ -49,12 +84,17 @@ runs:
         test -s "$keydir/cosign.pub"
 
     - name: Sign, attest and verify
+      id: attest
       shell: bash
       env:
         COSIGN_PASSWORD: ${{ inputs.password }}
         IMAGE_REF: ${{ inputs.image-ref }}
         SBOM_PATH: ${{ inputs.sbom-path }}
         VEX_PATH: ${{ inputs.vex-path }}
+        TLOG: ${{ inputs.tlog }}
+        REKOR_URL: ${{ inputs.rekor-url }}
+        BUNDLE_DIR: ${{ inputs.bundle-dir }}
+        ARTIFACT: ${{ inputs.artifact-name }}
         DRY_RUN: ${{ inputs.dry-run }}
       run: |
         set -euo pipefail
@@ -63,10 +103,36 @@ runs:
         pub="$keydir/cosign.pub"
         predicate_type="https://spdx.dev/Document"
 
+        # cosign v3 --tlog-upload defaults to true, but pin it explicitly so a
+        # future default flip (or a signing-config change) cannot silently drop the
+        # Rekor witness. When tlog=true also emit --bundle files: each carries the
+        # Rekor entries (verificationMaterial.tlogEntries) that we surface as outputs.
+        # Written with explicit ifs: every bare `cond && var=` would abort under -e
+        # when the condition is false.
+        tlog_flag="--tlog-upload=${TLOG}"
+        if [[ "$TLOG" == "true" ]]; then
+          bundle_flag=1
+        else
+          bundle_flag=""
+        fi
+        rekor_flag=""
+        if [[ -n "$REKOR_URL" ]]; then
+          rekor_flag="--rekor-url=$REKOR_URL"
+        fi
+        if [[ -n "$bundle_flag" ]]; then
+          [[ "$DRY_RUN" == "true" ]] || mkdir -p "$BUNDLE_DIR"
+          sign_bundle="$BUNDLE_DIR/${ARTIFACT}.sign.bundle.json"
+          sbom_bundle="$BUNDLE_DIR/${ARTIFACT}.sbom.bundle.json"
+          vex_bundle="$BUNDLE_DIR/${ARTIFACT}.vex.bundle.json"
+        else
+          sign_bundle=""; sbom_bundle=""; vex_bundle=""
+        fi
+        bundle_arg() { if [[ -n "${1:-}" ]]; then printf -- '--bundle %s ' "$1"; fi; }
+
         # Single source of truth for the plan: printed to the log and recorded
         # for assertion by the caller's verification step.
-        sign_cmd="cosign sign --key $key $IMAGE_REF"
-        attest_cmd="cosign attest --key $key --type $predicate_type --predicate $SBOM_PATH $IMAGE_REF"
+        sign_cmd="cosign sign $tlog_flag $rekor_flag $(bundle_arg "$sign_bundle")--key $key $IMAGE_REF"
+        attest_cmd="cosign attest $tlog_flag $rekor_flag $(bundle_arg "$sbom_bundle")--key $key --type $predicate_type --predicate $SBOM_PATH $IMAGE_REF"
         verify_cmd="cosign verify --key $pub $IMAGE_REF"
         verify_att_cmd="cosign verify-attestation --key $pub --type $predicate_type $IMAGE_REF"
 
@@ -79,14 +145,10 @@ runs:
         } > "$cmds_file"
 
         # Optional OpenVEX attestation. When vex-path is empty this step is
-        # byte-for-byte v13 (SBOM only): no extra lines in the plan, no extra
-        # commands executed. The openvex alias maps to predicate type
-        # https://openvex.dev/ns in the registry. Rekor/tlog behaviour is kept
-        # in lockstep with the SBOM attest above: no --tlog-upload/--no-upload
-        # flag, so cosign v2 uploads to Rekor by default and the caller's
-        # COSIGN_YES confirms the non-interactive upload (see the job env).
+        # byte-for-byte the SBOM-only path. The openvex alias maps to predicate
+        # type https://openvex.dev/ns in the registry.
         if [[ -n "$VEX_PATH" ]]; then
-          vex_attest_cmd="cosign attest --key $key --type openvex --predicate $VEX_PATH $IMAGE_REF"
+          vex_attest_cmd="cosign attest $tlog_flag $rekor_flag $(bundle_arg "$vex_bundle")--key $key --type openvex --predicate $VEX_PATH $IMAGE_REF"
           vex_verify_cmd="cosign verify-attestation --key $pub --type openvex $IMAGE_REF"
           {
             printf '%s\n' "$vex_attest_cmd"
@@ -99,14 +161,15 @@ runs:
 
         if [[ "$DRY_RUN" == "true" ]]; then
           echo "cosign-attest: dry-run; no commands executed, no registry writes"
+          printf 'tlog-entries=[]\n' >> "$GITHUB_OUTPUT"
           exit 0
         fi
 
         # Fail-fast sequence: any failure aborts before the next command.
         echo executed > "$RUNNER_TEMP/cosign-attest-executed"
-        cosign sign --key "$key" "$IMAGE_REF"
-        cosign attest --key "$key" --type "$predicate_type" --predicate "$SBOM_PATH" "$IMAGE_REF"
-        cosign verify --key "$pub" "$IMAGE_REF"
+        cosign sign    $tlog_flag $rekor_flag $(bundle_arg "$sign_bundle") --key "$key" "$IMAGE_REF"
+        cosign attest  $tlog_flag $rekor_flag $(bundle_arg "$sbom_bundle") --key "$key" --type "$predicate_type" --predicate "$SBOM_PATH" "$IMAGE_REF"
+        cosign verify  --key "$pub" "$IMAGE_REF"
         cosign verify-attestation --key "$pub" --type "$predicate_type" "$IMAGE_REF"
 
         if [[ -n "$VEX_PATH" ]]; then
@@ -114,8 +177,34 @@ runs:
             echo "::error::vex-path is set but the file is missing or empty: $VEX_PATH" >&2
             exit 1
           fi
-          cosign attest --key "$key" --type openvex --predicate "$VEX_PATH" "$IMAGE_REF"
+          cosign attest  $tlog_flag $rekor_flag $(bundle_arg "$vex_bundle") --key "$key" --type openvex --predicate "$VEX_PATH" "$IMAGE_REF"
           cosign verify-attestation --key "$pub" --type openvex "$IMAGE_REF"
+        fi
+
+        # Extract the Rekor entries from the written bundles into a single JSON map
+        # (kind -> first tlog entry) so the caller can publish them as the audit trail.
+        entries="[]"
+        if [[ -n "$bundle_flag" ]] && command -v jq >/dev/null 2>&1; then
+          tmp="$RUNNER_TEMP/cosign-attest-tlog.jsonl"
+          : > "$tmp"
+          for pair in "sign:$sign_bundle" "sbom:$sbom_bundle" "vex:$vex_bundle"; do
+            kind="${pair%%:*}"; f="${pair#*:}"
+            [[ -n "$f" && -s "$f" ]] || continue
+            jq -c --arg kind "$kind" '
+              (.verificationMaterial.tlogEntries // [])[0] as $e | select($e != null) |
+              { kind: $kind,
+                logIndex: ($e.logIndex | tostring),
+                logId:    ($e.logId.keyId // ""),
+                integratedTime: ($e.integratedTime | tostring),
+                bundle: "'"$f"'" }
+            ' "$f" >> "$tmp" 2>/dev/null || true
+          done
+          entries="$(jq -sc '.' "$tmp")"
+        fi
+        printf 'tlog-entries=%s\n' "$entries" >> "$GITHUB_OUTPUT"
+        echo "cosign-attest: rekor entries: $(printf '%s' "$entries" | jq -c '.')"
+        if [[ "$entries" == "[]" && "$TLOG" == "true" ]]; then
+          echo "::warning::tlog=true but no Rekor entries were captured from the bundles (bundle parsing failed or log unreachable)" >&2
         fi
 
     - name: Remove staged private key

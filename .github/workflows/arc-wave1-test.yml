@@ -909,8 +909,16 @@ jobs:
           printf '%s\n' "$cmd" | grep -F -- '--type https://spdx.dev/Document'
           # OpenVEX attest + verify are planned with the `openvex` alias, which
           # cosign maps to predicate type https://openvex.dev/ns in the registry.
-          printf '%s\n' "$cmd" | grep -F -- 'cosign attest --key' | grep -F -- '--type openvex --predicate tests/fixtures/snapshot/vex/jre.openvex.json'
+          # NB: --tlog-upload/--bundle now sit between `cosign attest` and `--key`,
+          # so assert the flags independently rather than a contiguous substring.
+          printf '%s\n' "$cmd" | grep -F -- '--type openvex --predicate tests/fixtures/snapshot/vex/jre.openvex.json'
           printf '%s\n' "$cmd" | grep -F -- 'cosign verify-attestation --key' | grep -F -- '--type openvex'
+          # Rekor witness is pinned ON by default: every sign/attest carries
+          # --tlog-upload=true and an offline-verifiable --bundle file.
+          printf '%s\n' "$cmd" | grep -F -- '--tlog-upload=true'
+          printf '%s\n' "$cmd" | grep -F -- '--bundle '
+          # three bundles planned (sign, sbom, vex) for this image
+          test "$(printf '%s\n' "$cmd" | grep -oF -- '--bundle ' | wc -l | tr -d ' ')" = 3
           # Not the full URI as the attest --type (must be the alias).
           ! printf '%s\n' "$cmd" | grep -F -- '--type https://openvex.dev/ns'
           # No execution against the unresolvable ref.

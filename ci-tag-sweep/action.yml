@@ -1,5 +1,5 @@
 name: ci-tag-sweep
-description: Best-effort deletion of transient CI image tags (crane delete) so temp builds do not pile up against registry quotas; never fails the calling job
+description: Best-effort deletion of transient CI image tags (Harbor API, tag-only so a shared manifest is never touched); never fails the calling job
 
 inputs:
   image-refs:
@@ -17,29 +17,24 @@ inputs:
     required: false
     default: ''
   dry-run:
-    description: Write the exact crane commands to runner temp without contacting the registry
+    description: Write the exact delete plan to runner temp without contacting the registry
     required: false
     default: 'false'
 
 outputs:
   deleted:
-    description: JSON array of refs deleted (or planned to delete, in dry-run)
+    description: JSON array of tags deleted (or planned to delete, in dry-run)
     value: ${{ steps.sweep.outputs.deleted }}
   missing:
-    description: JSON array of refs that were not present (already swept or never pushed)
+    description: JSON array of tags that were not present (already swept or never pushed)
     value: ${{ steps.sweep.outputs.missing }}
   failed:
-    description: JSON array of refs whose deletion errored for another reason (warned, not fatal)
+    description: JSON array of tags whose deletion errored for another reason (warned, not fatal)
     value: ${{ steps.sweep.outputs.failed }}
 
 runs:
   using: composite
   steps:
-    - name: Setup crane
-      # Same pinning rationale as registry-self-test: relative ./setup-crane
-      # would resolve against the consumer's workspace.
-      uses: nexaflow-internal/actions/setup-crane@v12
-
     - name: Sweep tags
       id: sweep
       shell: bash
@@ -55,14 +50,27 @@ runs:
         while IFS= read -r r; do
           r="${r#"${r%%[![:space:]]*}"}"; r="${r%"${r##*[![:space:]]}"}"
           [ -n "$r" ] || continue
-          [[ "$r" == */*:* && "$r" != *" "* && "$r" != *@* ]] || { echo "ci-tag-sweep: image-refs must be full tag references (host/repo:tag): '$r'" >&2; exit 2; }
+          [[ "$r" =~ ^[^/]+/[^/]+/.+:[^:/]+$ && "$r" != *" "* && "$r" != *@* ]] || { echo "ci-tag-sweep: image-refs must be full tag references (host/project/repo:tag): '$r'" >&2; exit 2; }
           refs+=("$r")
         done < <(printf '%s\n' "$IMAGE_REFS" | tr ',' '\n')
 
-        plan="$(printf '%s\n' "${refs[@]:-}" | sed '/^$/d; s/^/crane delete /')"
-        printf '%s\n' "$plan" > "${RUNNER_TEMP:-/tmp}/ci-tag-sweep-command.txt"
+        # Harbor has no OCI tag-delete endpoint (the distribution spec only
+        # deletes by digest, and here the temp tag often shares its digest with
+        # the prod aliases from the deterministic rebuild — deleting that
+        # manifest would take prod down). Harbor's own API deletes the tag only.
+        plan_file="${RUNNER_TEMP:-/tmp}/ci-tag-sweep-command.txt"
+        : > "$plan_file"
+        for ref in "${refs[@]:-}"; do
+          [ -n "$ref" ] || continue
+          host="${ref%%/*}"; rest="${ref#*/}"
+          project="${rest%%/*}"; repo_tag="${rest#*/}"
+          repo="${repo_tag%:*}"; tag="${repo_tag##*:}"
+          repo_q="$(jq -rn --arg v "$repo" '$v|@uri|@uri')"
+          tag_q="$(jq -rn --arg v "$tag" '$v|@uri')"
+          echo "DELETE https://${host}/api/v2.0/projects/${project}/repositories/${repo_q}/artifacts/${tag_q}/tags/${tag_q}" >> "$plan_file"
+        done
         echo "ci-tag-sweep: ${#refs[@]} ref(s) queued:"
-        printf '%s\n' "$plan"
+        cat "$plan_file"
 
         if [ "$DRY_RUN" = "true" ]; then
           echo "deleted=$(printf '%s\n' "${refs[@]:-}" | sed '/^$/d' | jq -R . | jq -s -c)" >> "$GITHUB_OUTPUT"
@@ -82,39 +90,40 @@ runs:
           exit 0
         fi
 
-        # crane reads the Docker keychain; keep it scoped to this step.
-        cred_dir="$(mktemp -d)"
-        trap 'rm -rf "$cred_dir"' EXIT
-        printf '{"auths":{}}' > "$cred_dir/config.json"
-        export DOCKER_CONFIG="$cred_dir"
-        hosts="$(printf '%s\n' "${refs[@]:-}" | sed '/^$/d; s|/.*||' | sort -u)"
-        for host in $hosts; do
-          printf '%s' "$password" | crane auth login "$host" --username "$user" --password-stdin >/dev/null
+        # Keep basic-auth credentials out of argv/process list; netrc scoped to
+        # this step in a private temp file.
+        netrc="$(umask 077; mktemp)"
+        trap 'rm -f "$netrc"' EXIT
+        for host in $(printf '%s\n' "${refs[@]:-}" | sed '/^$/d; s|/.*||' | sort -u); do
+          printf 'machine %s login %s password %s\n' "$host" "$user" "$password" >> "$netrc"
         done
 
         deleted_json='[]'; missing_json='[]'; failed_json='[]'
         n_deleted=0; n_missing=0; n_failed=0
-        for ref in "${refs[@]:-}"; do
-          [ -n "$ref" ] || continue
-          if out="$(crane delete "$ref" 2>&1)"; then
-            deleted_json="$(printf '%s' "$deleted_json" | jq -c --arg r "$ref" '. + [$r]')"
-            n_deleted=$((n_deleted + 1))
-            echo "ci-tag-sweep: deleted $ref"
-          else
-            case "$out" in
-              *MANIFEST_UNKNOWN*|*TAG_UNKNOWN*|*NAME_UNKNOWN*|*'not found'*)
-                missing_json="$(printf '%s' "$missing_json" | jq -c --arg r "$ref" '. + [$r]')"
-                n_missing=$((n_missing + 1))
-                echo "ci-tag-sweep: $ref not present ($(printf '%s' "$out" | head -1))"
-                ;;
-              *)
-                failed_json="$(printf '%s' "$failed_json" | jq -c --arg r "$ref" '. + [$r]')"
-                n_failed=$((n_failed + 1))
-                echo "::warning::ci-tag-sweep: could not delete $ref: $(printf '%s' "$out" | head -1)"
-                ;;
-            esac
-          fi
-        done
+        while IFS= read -r url; do
+          [ -n "$url" ] || continue
+          body_file="$(mktemp)"
+          code="$(curl -sS -o "$body_file" -w '%{http_code}' --netrc-file "$netrc" -X DELETE "$url" || echo 000)"
+          case "$code" in
+            200|202|204)
+              deleted_json="$(printf '%s' "$deleted_json" | jq -c --arg r "$url" '. + [$r]')"
+              n_deleted=$((n_deleted + 1))
+              echo "ci-tag-sweep: deleted $url"
+              ;;
+            404)
+              missing_json="$(printf '%s' "$missing_json" | jq -c --arg r "$url" '. + [$r]')"
+              n_missing=$((n_missing + 1))
+              echo "ci-tag-sweep: $url not present"
+              ;;
+            *)
+              failed_json="$(printf '%s' "$failed_json" | jq -c --arg r "$url" '. + [$r]')"
+              n_failed=$((n_failed + 1))
+              echo "::warning::ci-tag-sweep: could not delete $url (HTTP ${code}): $(head -c 300 "$body_file" | tr '\n' ' ')"
+              ;;
+          esac
+          rm -f "$body_file"
+        done < "$plan_file"
+
         echo "deleted=$deleted_json" >> "$GITHUB_OUTPUT"
         echo "missing=$missing_json" >> "$GITHUB_OUTPUT"
         echo "failed=$failed_json" >> "$GITHUB_OUTPUT"

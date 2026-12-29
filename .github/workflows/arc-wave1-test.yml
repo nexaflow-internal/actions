@@ -1115,8 +1115,8 @@ jobs:
           test -f "$cmdfile"
           cat "$cmdfile"
           test "$(wc -l < "$cmdfile")" -eq 3
-          grep -Fxq 'crane delete registry.invalid/nexaflow/jre:ci-1-abc-jre-25' "$cmdfile"
-          grep -Fxq 'crane delete registry.invalid/development/jre:ci-1-abc-jre-25-dev-pub' "$cmdfile"
+          grep -Fxq 'DELETE https://registry.invalid/api/v2.0/projects/nexaflow/repositories/jre/artifacts/ci-1-abc-jre-25/tags/ci-1-abc-jre-25' "$cmdfile"
+          grep -Fxq 'DELETE https://registry.invalid/api/v2.0/projects/development/repositories/jre/artifacts/ci-1-abc-jre-25-dev-pub/tags/ci-1-abc-jre-25-dev-pub' "$cmdfile"
           jq -e 'length == 3' <<<"$DELETED"
           test "$MISSING" = "[]"
           test "$FAILED" = "[]"

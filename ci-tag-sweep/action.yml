@@ -94,16 +94,18 @@ runs:
         # this step in a private temp file.
         netrc="$(umask 077; mktemp)"
         trap 'rm -f "$netrc"' EXIT
-        for host in $(printf '%s\n' "${refs[@]:-}" | sed '/^$/d; s|/.*||' | sort -u); do
+        # curl matches netrc machines against the hostname without the port.
+        for host in $(printf '%s\n' "${refs[@]:-}" | sed '/^$/d; s|/.*||; s|:[0-9]*$||' | sort -u); do
           printf 'machine %s login %s password %s\n' "$host" "$user" "$password" >> "$netrc"
         done
 
         deleted_json='[]'; missing_json='[]'; failed_json='[]'
         n_deleted=0; n_missing=0; n_failed=0
-        while IFS= read -r url; do
-          [ -n "$url" ] || continue
+        while IFS= read -r line; do
+          [ -n "$line" ] || continue
+          url="${line#DELETE }"
           body_file="$(mktemp)"
-          code="$(curl -sS -o "$body_file" -w '%{http_code}' --netrc-file "$netrc" -X DELETE "$url" || echo 000)"
+          code="$(curl -sS -o "$body_file" -w '%{http_code}' --netrc-file "$netrc" -X DELETE "$url")" || code="000"
           case "$code" in
             200|202|204)
               deleted_json="$(printf '%s' "$deleted_json" | jq -c --arg r "$url" '. + [$r]')"

@@ -1,0 +1,121 @@
+name: ci-tag-sweep
+description: Best-effort deletion of transient CI image tags (crane delete) so temp builds do not pile up against registry quotas; never fails the calling job
+
+inputs:
+  image-refs:
+    description: >-
+      Fully qualified image references to delete, one per line or
+      comma-separated (e.g. registry.nexaflow.by/development/jre:ci-…-pub).
+      Missing tags/manifests are not an error — the sweep is idempotent.
+    required: true
+  registry-user:
+    description: Registry user (secret input); falls back to the REGISTRY_USER env
+    required: false
+    default: ''
+  registry-password:
+    description: Registry password (secret input); falls back to the REGISTRY_PASSWORD env
+    required: false
+    default: ''
+  dry-run:
+    description: Write the exact crane commands to runner temp without contacting the registry
+    required: false
+    default: 'false'
+
+outputs:
+  deleted:
+    description: JSON array of refs deleted (or planned to delete, in dry-run)
+    value: ${{ steps.sweep.outputs.deleted }}
+  missing:
+    description: JSON array of refs that were not present (already swept or never pushed)
+    value: ${{ steps.sweep.outputs.missing }}
+  failed:
+    description: JSON array of refs whose deletion errored for another reason (warned, not fatal)
+    value: ${{ steps.sweep.outputs.failed }}
+
+runs:
+  using: composite
+  steps:
+    - name: Setup crane
+      # Same pinning rationale as registry-self-test: relative ./setup-crane
+      # would resolve against the consumer's workspace.
+      uses: nexaflow-internal/actions/setup-crane@v12
+
+    - name: Sweep tags
+      id: sweep
+      shell: bash
+      env:
+        IMAGE_REFS: ${{ inputs.image-refs }}
+        DRY_RUN: ${{ inputs.dry-run }}
+        INPUT_REGISTRY_USER: ${{ inputs.registry-user }}
+        INPUT_REGISTRY_PASSWORD: ${{ inputs.registry-password }}
+      run: |
+        set -euo pipefail
+
+        refs=()
+        while IFS= read -r r; do
+          r="${r#"${r%%[![:space:]]*}"}"; r="${r%"${r##*[![:space:]]}"}"
+          [ -n "$r" ] || continue
+          [[ "$r" == */*:* && "$r" != *" "* && "$r" != *@* ]] || { echo "ci-tag-sweep: image-refs must be full tag references (host/repo:tag): '$r'" >&2; exit 2; }
+          refs+=("$r")
+        done < <(printf '%s\n' "$IMAGE_REFS" | tr ',' '\n')
+
+        plan="$(printf '%s\n' "${refs[@]:-}" | sed '/^$/d; s/^/crane delete /')"
+        printf '%s\n' "$plan" > "${RUNNER_TEMP:-/tmp}/ci-tag-sweep-command.txt"
+        echo "ci-tag-sweep: ${#refs[@]} ref(s) queued:"
+        printf '%s\n' "$plan"
+
+        if [ "$DRY_RUN" = "true" ]; then
+          echo "deleted=$(printf '%s\n' "${refs[@]:-}" | sed '/^$/d' | jq -R . | jq -s -c)" >> "$GITHUB_OUTPUT"
+          echo 'missing=[]' >> "$GITHUB_OUTPUT"
+          echo 'failed=[]' >> "$GITHUB_OUTPUT"
+          echo "ci-tag-sweep: dry run — no registry contact"
+          exit 0
+        fi
+
+        user="${INPUT_REGISTRY_USER:-${REGISTRY_USER:-}}"
+        password="${INPUT_REGISTRY_PASSWORD:-${REGISTRY_PASSWORD:-}}"
+        if [ -z "$user" ] || [ -z "$password" ]; then
+          echo "::warning::ci-tag-sweep: registry credentials missing — nothing swept (leaving temp tags to the next pass)"
+          echo 'deleted=[]' >> "$GITHUB_OUTPUT"
+          echo 'missing=[]' >> "$GITHUB_OUTPUT"
+          echo "failed=$(printf '%s\n' "${refs[@]:-}" | sed '/^$/d' | jq -R . | jq -s -c)" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        # crane reads the Docker keychain; keep it scoped to this step.
+        cred_dir="$(mktemp -d)"
+        trap 'rm -rf "$cred_dir"' EXIT
+        printf '{"auths":{}}' > "$cred_dir/config.json"
+        export DOCKER_CONFIG="$cred_dir"
+        hosts="$(printf '%s\n' "${refs[@]:-}" | sed '/^$/d; s|/.*||' | sort -u)"
+        for host in $hosts; do
+          printf '%s' "$password" | crane auth login "$host" --username "$user" --password-stdin >/dev/null
+        done
+
+        deleted_json='[]'; missing_json='[]'; failed_json='[]'
+        n_deleted=0; n_missing=0; n_failed=0
+        for ref in "${refs[@]:-}"; do
+          [ -n "$ref" ] || continue
+          if out="$(crane delete "$ref" 2>&1)"; then
+            deleted_json="$(printf '%s' "$deleted_json" | jq -c --arg r "$ref" '. + [$r]')"
+            n_deleted=$((n_deleted + 1))
+            echo "ci-tag-sweep: deleted $ref"
+          else
+            case "$out" in
+              *MANIFEST_UNKNOWN*|*TAG_UNKNOWN*|*NAME_UNKNOWN*|*'not found'*)
+                missing_json="$(printf '%s' "$missing_json" | jq -c --arg r "$ref" '. + [$r]')"
+                n_missing=$((n_missing + 1))
+                echo "ci-tag-sweep: $ref not present ($(printf '%s' "$out" | head -1))"
+                ;;
+              *)
+                failed_json="$(printf '%s' "$failed_json" | jq -c --arg r "$ref" '. + [$r]')"
+                n_failed=$((n_failed + 1))
+                echo "::warning::ci-tag-sweep: could not delete $ref: $(printf '%s' "$out" | head -1)"
+                ;;
+            esac
+          fi
+        done
+        echo "deleted=$deleted_json" >> "$GITHUB_OUTPUT"
+        echo "missing=$missing_json" >> "$GITHUB_OUTPUT"
+        echo "failed=$failed_json" >> "$GITHUB_OUTPUT"
+        echo "ci-tag-sweep: deleted=$n_deleted missing=$n_missing failed=$n_failed"

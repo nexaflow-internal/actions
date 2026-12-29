@@ -22,6 +22,7 @@ Public collection of GitHub Actions used by nexaflow CI. The set is a selective 
 | [`apko-publish`](apko-publish/) | nexaflow | Build once and publish an apko image under a primary tag plus alias tags (same digest), with optional SOURCE_DATE_EPOCH |
 | [`cosign-attest`](cosign-attest/) | nexaflow | Sign an image, attest its SPDX SBOM, then verify both |
 | [`registry-self-test`](registry-self-test/) | nexaflow | Verify a published image manifest is retrievable (crane); alias mode asserts every tag resolves to the same digest |
+| [`ci-tag-sweep`](ci-tag-sweep/) | nexaflow | Best-effort delete of transient CI image tags (crane delete); idempotent, never fails the caller |
 | [`scan-grype`](scan-grype/) | nexaflow | Scan images by immutable digest with grype; JSON reports + step summary |
 | [`apk-upload-pool`](apk-upload-pool/) | nexaflow; replaces `make ci/upload-pool` | Publish built apks to the S3 pool |
 | [`apk-index-sync`](apk-index-sync/) | nexaflow | Publish the apk pool into a signed APKINDEX |

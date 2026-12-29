@@ -18,6 +18,7 @@ on:
       - 'setup-grype/**'
       - 'scan-grype/**'
       - 'registry-self-test/**'
+      - 'ci-tag-sweep/**'
       - 'setup-bubblewrap/**'
       - 'apko-publish/**'
       - 'melange-build/**'
@@ -1086,6 +1087,55 @@ jobs:
           set -euo pipefail
           test "${{ steps.bad-alias.outcome }}" = "failure"
           echo "registry-self-test: input validation OK"
+
+  ci-tag-sweep:
+    runs-on: nexaflow-default
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: ci-tag-sweep dry run
+        id: sweep
+        uses: ./ci-tag-sweep
+        with:
+          image-refs: |
+            registry.invalid/nexaflow/jre:ci-1-abc-jre-25
+            registry.invalid/development/jre:ci-1-abc-jre-25-pub,registry.invalid/development/jre:ci-1-abc-jre-25-dev-pub
+          dry-run: 'true'
+
+      - name: verify sweep plan and outputs
+        shell: bash
+        env:
+          DELETED: ${{ steps.sweep.outputs.deleted }}
+          MISSING: ${{ steps.sweep.outputs.missing }}
+          FAILED: ${{ steps.sweep.outputs.failed }}
+        run: |
+          set -euo pipefail
+          cmdfile="$RUNNER_TEMP/ci-tag-sweep-command.txt"
+          test -f "$cmdfile"
+          cat "$cmdfile"
+          test "$(wc -l < "$cmdfile")" -eq 3
+          grep -Fxq 'crane delete registry.invalid/nexaflow/jre:ci-1-abc-jre-25' "$cmdfile"
+          grep -Fxq 'crane delete registry.invalid/development/jre:ci-1-abc-jre-25-dev-pub' "$cmdfile"
+          jq -e 'length == 3' <<<"$DELETED"
+          test "$MISSING" = "[]"
+          test "$FAILED" = "[]"
+          echo "ci-tag-sweep: dry-run assertions OK"
+
+      - name: reject non-tag refs
+        id: bad-ref
+        continue-on-error: true
+        uses: ./ci-tag-sweep
+        with:
+          image-refs: 'registry.invalid/nexaflow/jre@sha256:1111111111111111111111111111111111111111111111111111111111111111'
+          dry-run: 'true'
+
+      - name: verify negative case failed
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${{ steps.bad-ref.outcome }}" = "failure"
+          echo "ci-tag-sweep: input validation OK"
 
   catalog-snapshot:
     runs-on: nexaflow-default

@@ -12,21 +12,40 @@ OpenVEX VEX document, and verify everything back. Keys are staged under
 | `signing-key` | yes | — | Path to the cosign private key. |
 | `verify-key` | yes | — | Path to the cosign public key used for verification. |
 | `sbom-path` | no | `out/sbom-x86_64.spdx.json` | Path to the SPDX SBOM document to attest. |
-| `vex-path` | no | `''` | Path to a **bare** OpenVEX document (`@context: https://openvex.dev/ns/v0.2.0`, `@id` keys) to attach as an `openvex` attestation. When empty the action is **byte-for-byte v13** — SBOM only. |
+| `vex-path` | no | `''` | Path to a **bare** OpenVEX document (`@context: https://openvex.dev/ns/v0.2.0`, `@id` keys) to attach as an `openvex` attestation. When empty the action is SBOM-only. |
 | `password` | no | `''` | Password for the encrypted private key (not needed for dry-run). |
+| `tlog` | no | `true` | Notarize each sign/attest in Rekor. Explicitly pinned (cosign v3 default, but a future default flip must not silently drop the witness). `false` ⇒ registry-local only, no bundle. |
+| `rekor-url` | no | `''` | Rekor instance. Empty ⇒ cosign's default public good instance (`https://rekor.sigstore.dev`). Set for a self-hosted/private witness. |
+| `bundle-dir` | no | `out/cosign-bundles` | Where the Sigstore bundle files (carrying the Rekor `tlogEntries`) are written. |
+| `artifact-name` | no | `image` | Bundle filename base; `.sign/.sbom/.vex.bundle.json` are appended. |
 | `dry-run` | no | `false` | Print the exact commands without executing them or touching the registry. |
+
+## Outputs
+
+| Output | Description |
+| --- | --- |
+| `tlog-entries` | JSON array `{kind, logIndex, logId, integratedTime, bundle}` for `sign`/`sbom`/`vex`. Empty `[]` when `tlog=false` or the log is unreachable. Publish as the audit trail; `logIndex` resolves at `https://search.sigstore.dev/?logIndex=<logIndex>`. |
+| `bundle-dir` | The directory written (echo of the input) so callers can upload it as an artifact. |
 
 ## What it runs
 
-1. `cosign sign --key <key> <image-ref>`
-2. `cosign attest --key <key> --type https://spdx.dev/Document --predicate <sbom-path> <image-ref>`
+1. `cosign sign --tlog-upload=<tlog> [--rekor-url=<url>] [--bundle <dir>/<name>.sign.bundle.json] --key <key> <image-ref>`
+2. `cosign attest --tlog-upload=<tlog> [--rekor-url=<url>] [--bundle <dir>/<name>.sbom.bundle.json] --key <key> --type https://spdx.dev/Document --predicate <sbom-path> <image-ref>`
 3. `cosign verify --key <pub> <image-ref>`
 4. `cosign verify-attestation --key <pub> --type https://spdx.dev/Document <image-ref>`
 
 When `vex-path` is non-empty, additionally (after the SBOM steps, fail-fast):
 
-5. `cosign attest --key <key> --type openvex --predicate <vex-path> <image-ref>`
+5. `cosign attest --tlog-upload=<tlog> [--rekor-url=<url>] [--bundle <dir>/<name>.vex.bundle.json] --key <key> --type openvex --predicate <vex-path> <image-ref>`
 6. `cosign verify-attestation --key <pub> --type openvex <image-ref>`
+
+## Rekor witness
+
+With `tlog=true` every signature/attestation is uploaded to Rekor and cosign writes a
+Sigstore bundle whose `verificationMaterial.tlogEntries[]` is the offline-verifiable
+proof that *this key attested this digest at this time*. The action parses those entries
+into `tlog-entries` (and `search.sigstore.dev/?logIndex=N` for a human link), so a third
+party can independently confirm provenance without trusting your registry.
 
 The `openvex` alias maps to predicate type `https://openvex.dev/ns` in the
 registry (no version suffix). The artifact is stored under the cosign v2 default

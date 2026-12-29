@@ -19,6 +19,7 @@ on:
       - 'scan-grype/**'
       - 'registry-self-test/**'
       - 'ci-tag-sweep/**'
+      - 'image-promote/**'
       - 'setup-bubblewrap/**'
       - 'apko-publish/**'
       - 'melange-build/**'
@@ -1353,3 +1354,57 @@ jobs:
           ! grep -Rni -- "$needled_test" "$GITHUB_WORKSPACE/melange-build"
           ! grep -Rni -- "$needled_step" "$GITHUB_WORKSPACE/melange-build"
           echo "melange-build-v6: artifact, output and no-test assertions OK"
+
+  image-promote:
+    runs-on: nexaflow-default
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: image-promote dry run
+        id: promote
+        uses: ./image-promote
+        with:
+          source-ref: registry.invalid/development/jre:ci-1-abc-pub
+          image-ref: registry.invalid/nexaflow/jre:25.0.5.0.3-r0
+          additional-tags: |
+            25
+            latest
+          dry-run: 'true'
+
+      - name: verify promotion plan and outputs
+        shell: bash
+        env:
+          DIGEST: ${{ steps.promote.outputs.digest }}
+          REFS: ${{ steps.promote.outputs.published-refs }}
+          SRC: ${{ steps.promote.outputs.source-digest-ref }}
+        run: |
+          set -euo pipefail
+          cmdfile="$RUNNER_TEMP/image-promote-commands.txt"
+          test -f "$cmdfile"
+          cat "$cmdfile"
+          test "$(wc -l < "$cmdfile")" -eq 3
+          placeholder="sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          grep -Fxq "crane copy registry.invalid/development/jre@$placeholder registry.invalid/nexaflow/jre:25.0.5.0.3-r0" "$cmdfile"
+          grep -Fxq "crane copy registry.invalid/development/jre@$placeholder registry.invalid/nexaflow/jre:25" "$cmdfile"
+          grep -Fxq "crane copy registry.invalid/development/jre@$placeholder registry.invalid/nexaflow/jre:latest" "$cmdfile"
+          test "$DIGEST" = "$placeholder"
+          test "$SRC" = "registry.invalid/development/jre@$placeholder"
+          jq -e 'length == 3 and index("registry.invalid/nexaflow/jre:latest") != null' <<<"$REFS"
+          echo "image-promote: dry-run assertions OK"
+
+      - name: reject digest target
+        id: bad-target
+        continue-on-error: true
+        uses: ./image-promote
+        with:
+          source-ref: registry.invalid/development/jre:ci-1-abc-pub
+          image-ref: registry.invalid/nexaflow/jre@sha256:1111111111111111111111111111111111111111111111111111111111111111
+          dry-run: 'true'
+
+      - name: verify negative case failed
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${{ steps.bad-target.outcome }}" = "failure"
+          echo "image-promote: input validation OK"

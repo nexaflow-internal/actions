@@ -1,0 +1,181 @@
+name: image-promote
+description: Promote an existing image digest to tag references (crane copy) without rebuilding; verifies source and all targets resolve to the same digest
+
+inputs:
+  source-ref:
+    description: >-
+      Existing image reference to promote (fully qualified tag ref or
+      registry/repository@sha256:...). Its manifest digest is the source of truth.
+    required: true
+  image-ref:
+    description: >-
+      Primary target reference (registry/repository:tag). Its repository is
+      shared by all additional-tags.
+    required: true
+  additional-tags:
+    description: >-
+      Optional alias tags in the target repository, one per line or
+      comma-separated (bare tags only, no repository/digest part). Empty
+      (default) publishes only the primary target tag.
+    required: false
+    default: ''
+  expected-digest:
+    description: Optional sha256:... digest the source (and every target) must resolve to
+    required: false
+    default: ''
+  dry-run:
+    description: Print the crane commands and set deterministic outputs without contacting the registry
+    required: false
+    default: 'false'
+  registry-user:
+    description: Registry user (secret input); falls back to the REGISTRY_USER env
+    required: false
+    default: ''
+  registry-password:
+    description: Registry password (secret input); falls back to the REGISTRY_PASSWORD env
+    required: false
+    default: ''
+
+outputs:
+  digest:
+    description: Manifest digest shared by the source and every published target
+    value: ${{ steps.promote.outputs.digest }}
+  published-refs:
+    description: JSON array of every target reference published by this promotion
+    value: ${{ steps.promote.outputs.published-refs }}
+  source-digest-ref:
+    description: Source repository@digest reference that was copied
+    value: ${{ steps.promote.outputs.source-digest-ref }}
+
+runs:
+  using: composite
+  steps:
+    - name: Setup crane
+      # Same pinning rationale as registry-self-test/cosign-attest: relative
+      # ./setup-crane would resolve against the consumer's workspace.
+      uses: nexaflow-internal/actions/setup-crane@v12
+
+    - name: Promote image digest to target tags
+      id: promote
+      shell: bash
+      env:
+        SOURCE_REF: ${{ inputs.source-ref }}
+        IMAGE_REF: ${{ inputs.image-ref }}
+        ADDITIONAL_TAGS: ${{ inputs.additional-tags }}
+        EXPECTED_DIGEST: ${{ inputs.expected-digest }}
+        DRY_RUN: ${{ inputs.dry-run }}
+        INPUT_REGISTRY_USER: ${{ inputs.registry-user }}
+        INPUT_REGISTRY_PASSWORD: ${{ inputs.registry-password }}
+      run: |
+        set -euo pipefail
+
+        [ -n "$SOURCE_REF" ] || { echo "image-promote: source-ref is required" >&2; exit 2; }
+        case "$SOURCE_REF" in
+          *@*)
+            [[ "$SOURCE_REF" =~ @sha256:[0-9a-f]{64}$ ]] || { echo "image-promote: source-ref digest must be sha256:<64 hex>: $SOURCE_REF" >&2; exit 2; }
+            source_repo="${SOURCE_REF%@*}";;
+          *)
+            [[ "$SOURCE_REF" == */*:* && "${SOURCE_REF##*/}" == *:* ]] || { echo "image-promote: source-ref must be a full tag or digest reference: $SOURCE_REF" >&2; exit 2; }
+            source_repo="${SOURCE_REF%:*}";;
+        esac
+        [[ "$source_repo" =~ ^[^/]+/[^/]+/.+$ ]] || { echo "image-promote: source-ref must include registry and repository: $SOURCE_REF" >&2; exit 2; }
+
+        [ -n "$IMAGE_REF" ] || { echo "image-promote: image-ref is required" >&2; exit 2; }
+        case "$IMAGE_REF" in
+          *@*) { echo "image-promote: image-ref must be a tag reference, not a digest: $IMAGE_REF" >&2; exit 2; };;
+        esac
+        [[ "$IMAGE_REF" == */*:* && "${IMAGE_REF##*/}" == *:* ]] || { echo "image-promote: image-ref must be a tag-qualified reference (registry/repository:tag): $IMAGE_REF" >&2; exit 2; }
+        target_repo="${IMAGE_REF%:*}"
+        primary_tag="${IMAGE_REF##*:}"
+
+        if [ -n "$EXPECTED_DIGEST" ]; then
+          [[ "$EXPECTED_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "image-promote: expected-digest must be sha256:<64 hex>: $EXPECTED_DIGEST" >&2; exit 2; }
+        fi
+
+        # Target list: primary first, then bare alias tags joined to its repo.
+        targets=("$IMAGE_REF")
+        seen_tags=" $primary_tag "
+        while IFS= read -r t; do
+          t="${t#"${t%%[![:space:]]*}"}"; t="${t%"${t##*[![:space:]]}"}"
+          [ -n "$t" ] || continue
+          [[ "$t" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]] || { echo "image-promote: additional-tags must be bare tags (no repository/digest): '$t'" >&2; exit 2; }
+          case "$seen_tags" in
+            *" $t "*) { echo "image-promote: duplicate tag '$t' in additional-tags" >&2; exit 2; };;
+          esac
+          seen_tags="$seen_tags$t "
+          targets+=("$target_repo:$t")
+        done < <(printf '%s\n' "$ADDITIONAL_TAGS" | tr ',' '\n')
+
+        published_refs="$(printf '%s\n' "${targets[@]}" | jq -R . | jq -s -c .)"
+        plan_file="${RUNNER_TEMP:-/tmp}/image-promote-commands.txt"
+
+        if [ "$DRY_RUN" = "true" ]; then
+          digest="sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          digest_ref="${source_repo}@${digest}"
+          : > "$plan_file"
+          for target in "${targets[@]}"; do
+            printf 'crane copy %s %s\n' "$digest_ref" "$target" >> "$plan_file"
+          done
+          echo "image-promote: dry run — planned commands:"
+          cat "$plan_file"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "published-refs=$published_refs" >> "$GITHUB_OUTPUT"
+          echo "source-digest-ref=$digest_ref" >> "$GITHUB_OUTPUT"
+          echo "image-promote: dry-run; no registry contact"
+          exit 0
+        fi
+
+        user="${INPUT_REGISTRY_USER:-${REGISTRY_USER:-}}"
+        password="${INPUT_REGISTRY_PASSWORD:-${REGISTRY_PASSWORD:-}}"
+        [ -n "$user" ] || { echo "image-promote: registry credentials required (registry-user input or REGISTRY_USER env)" >&2; exit 1; }
+        [ -n "$password" ] || { echo "image-promote: registry credentials required (registry-password input or REGISTRY_PASSWORD env)" >&2; exit 1; }
+
+        cred_dir="$(mktemp -d)"
+        trap 'rm -rf "$cred_dir"' EXIT
+        auth="$(printf '%s:%s' "$user" "$password" | base64 | tr -d '\n')"
+        hosts="$(printf '%s\n%s\n' "$SOURCE_REF" "${targets[@]}" | sed 's|/.*||; s|@.*||' | sort -u)"
+        {
+          printf '{"auths":{'
+          first=1
+          while IFS= read -r h; do
+            [ -n "$h" ] || continue
+            [ "$first" -eq 1 ] || printf ','
+            first=0
+            printf '"%s":{"auth":"%s"}' "$h" "$auth"
+          done <<< "$hosts"
+          printf '}}\n'
+        } > "$cred_dir/config.json"
+        chmod 600 "$cred_dir/config.json"
+        export DOCKER_CONFIG="$cred_dir"
+
+        echo "image-promote: resolving $SOURCE_REF"
+        digest="$(crane digest "$SOURCE_REF")"
+        [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "image-promote: malformed source digest: $digest" >&2; exit 1; }
+        if [ -n "$EXPECTED_DIGEST" ] && [ "$digest" != "$EXPECTED_DIGEST" ]; then
+          echo "image-promote: source $SOURCE_REF resolves $digest, expected $EXPECTED_DIGEST" >&2
+          exit 1
+        fi
+        digest_ref="${source_repo}@${digest}"
+        echo "image-promote: source digest $digest"
+
+        : > "$plan_file"
+        for target in "${targets[@]}"; do
+          printf 'crane copy %s %s\n' "$digest_ref" "$target" >> "$plan_file"
+          if [ "$target" = "$SOURCE_REF" ]; then
+            echo "image-promote: $target already is the source; skipping copy"
+            continue
+          fi
+          echo "image-promote: copying $digest_ref -> $target"
+          crane copy "$digest_ref" "$target"
+          got="$(crane digest "$target")"
+          if [ "$got" != "$digest" ]; then
+            echo "image-promote: digest mismatch for $target: got $got, expected $digest" >&2
+            exit 1
+          fi
+          echo "image-promote: $target -> $digest"
+        done
+
+        echo "digest=$digest" >> "$GITHUB_OUTPUT"
+        echo "published-refs=$published_refs" >> "$GITHUB_OUTPUT"
+        echo "source-digest-ref=$digest_ref" >> "$GITHUB_OUTPUT"
+        echo "image-promote: promoted $digest to ${#targets[@]} ref(s)"

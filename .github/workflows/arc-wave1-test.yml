@@ -831,6 +831,85 @@ jobs:
           test "$DRY_SBOM_PATH" = "out"
           echo "apko-publish: dry-run assertions OK"
 
+  apko-publish-multi:
+    runs-on: nexaflow-default
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: apko-publish dry run (aliases + SOURCE_DATE_EPOCH)
+        id: multi
+        uses: ./apko-publish
+        with:
+          config: tests/fixtures/apko/hello.yaml
+          image-ref: registry.invalid/nexaflow/hello:25.0.5.0.3-r0
+          additional-tags: |
+            25
+            25.0
+            latest
+          source-date-epoch: '1767139200'
+          arch: x86_64
+          sbom-path: out
+          apk-repo-base-url: https://dl.nexaflow.by
+          dry-run: 'true'
+
+      - name: verify multi-tag command and outputs
+        shell: bash
+        env:
+          PUBLISHED_REFS: ${{ steps.multi.outputs.published-refs }}
+        run: |
+          set -euo pipefail
+          cmdfile="$RUNNER_TEMP/apko-publish-command.txt"
+          test -f "$cmdfile"
+          cmd="$(cat "$cmdfile")"
+          echo "$cmd"
+          # One invocation, primary + all aliases, all in the same repository.
+          printf '%s\n' "$cmd" | grep -F -- '--image-refs'
+          for ref in \
+            registry.invalid/nexaflow/hello:25.0.5.0.3-r0 \
+            registry.invalid/nexaflow/hello:25 \
+            registry.invalid/nexaflow/hello:25.0 \
+            registry.invalid/nexaflow/hello:latest; do
+            printf '%s\n' "$cmd" | grep -Fq -- "$ref" || { echo "missing ref in command: $ref" >&2; exit 1; }
+          done
+          # published-refs: JSON array, primary first, aliases in declaration order.
+          jq -e '
+            . == ["registry.invalid/nexaflow/hello:25.0.5.0.3-r0",
+                  "registry.invalid/nexaflow/hello:25",
+                  "registry.invalid/nexaflow/hello:25.0",
+                  "registry.invalid/nexaflow/hello:latest"]' <<<"$PUBLISHED_REFS"
+          echo "apko-publish: multi-tag dry-run assertions OK"
+
+      - name: reject repository-qualified alias
+        id: bad-alias
+        continue-on-error: true
+        uses: ./apko-publish
+        with:
+          config: tests/fixtures/apko/hello.yaml
+          image-ref: registry.invalid/nexaflow/hello:ci-test
+          additional-tags: 'evil/other:1'
+          apk-repo-base-url: https://dl.nexaflow.by
+          dry-run: 'true'
+
+      - name: reject non-numeric source-date-epoch
+        id: bad-epoch
+        continue-on-error: true
+        uses: ./apko-publish
+        with:
+          config: tests/fixtures/apko/hello.yaml
+          image-ref: registry.invalid/nexaflow/hello:ci-test
+          source-date-epoch: '2026-01-01'
+          apk-repo-base-url: https://dl.nexaflow.by
+          dry-run: 'true'
+
+      - name: verify negative cases failed
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${{ steps.bad-alias.outcome }}" = "failure"
+          test "${{ steps.bad-epoch.outcome }}" = "failure"
+          echo "apko-publish: input validation OK"
+
   cosign-attest:
     runs-on: nexaflow-default
     steps:
@@ -964,6 +1043,49 @@ jobs:
           # Dry-run exits before any registry contact (no execution marker).
           test ! -e "$RUNNER_TEMP/registry-self-test-executed"
           echo "registry-self-test: dry-run assertions OK (no docker, no registry contact)"
+
+      - name: registry-self-test dry run (alias + expected-digest mode)
+        id: alias
+        uses: ./registry-self-test
+        with:
+          image-ref: registry.invalid/nexaflow/hello:25.0.5.0.3-r0
+          additional-tags: |
+            25
+            latest
+          expected-digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+          dry-run: 'true'
+
+      - name: verify alias-mode plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmdfile="$RUNNER_TEMP/registry-self-test-command.txt"
+          test -f "$cmdfile"
+          cat "$cmdfile"
+          # Digest mode resolves every ref (primary + 2 bare aliases joined to
+          # the same repository) rather than fetching the manifest of one.
+          test "$(wc -l < "$cmdfile")" -eq 3
+          grep -Fxq 'crane digest registry.invalid/nexaflow/hello:25.0.5.0.3-r0' "$cmdfile"
+          grep -Fxq 'crane digest registry.invalid/nexaflow/hello:25' "$cmdfile"
+          grep -Fxq 'crane digest registry.invalid/nexaflow/hello:latest' "$cmdfile"
+          test ! -e "$RUNNER_TEMP/registry-self-test-executed"
+          echo "registry-self-test: alias-mode dry-run assertions OK"
+
+      - name: reject repository-qualified alias
+        id: bad-alias
+        continue-on-error: true
+        uses: ./registry-self-test
+        with:
+          image-ref: registry.invalid/nexaflow/hello:ci-test
+          additional-tags: 'evil/other:1'
+          dry-run: 'true'
+
+      - name: verify negative case failed
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${{ steps.bad-alias.outcome }}" = "failure"
+          echo "registry-self-test: input validation OK"
 
   catalog-snapshot:
     runs-on: nexaflow-default

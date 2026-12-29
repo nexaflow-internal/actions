@@ -1,10 +1,25 @@
 name: registry-self-test
-description: Verify a published image manifest is retrievable from its registry using crane
+description: Verify a published image manifest is retrievable from its registry using crane; with alias tags it additionally asserts every tag resolves to the same digest
 
 inputs:
   image-ref:
     description: Fully qualified image reference (tag or digest) to verify
     required: true
+  additional-tags:
+    description: >-
+      Optional bare tags (one per line) expected to alias the SAME manifest as
+      image-ref, in the same repository (they are joined to image-ref's
+      repository part). When set, every ref is resolved with `crane digest` and
+      all digests must be identical — this is the tag-locality invariant that
+      apko-publish multi-tag publishes.
+    required: false
+    default: ''
+  expected-digest:
+    description: >-
+      Optional sha256:... digest. When set, every resolved ref must match it
+      (typically steps.publish.outputs.digest from apko-publish).
+    required: false
+    default: ''
   registry-user:
     description: Registry user (secret input); falls back to the REGISTRY_USER env
     required: false
@@ -18,6 +33,13 @@ inputs:
     required: false
     default: 'false'
 
+outputs:
+  digest:
+    description: >-
+      Resolved manifest digest when refs were checked by digest (alias mode or
+      expected-digest); empty in the legacy single-manifest mode.
+    value: ${{ steps.verify.outputs.digest }}
+
 runs:
   using: composite
   steps:
@@ -28,37 +50,93 @@ runs:
       uses: nexaflow-internal/actions/setup-crane@v12
 
     - name: Verify image manifest
+      id: verify
       shell: bash
       env:
         IMAGE_REF: ${{ inputs.image-ref }}
+        ADDITIONAL_TAGS: ${{ inputs.additional-tags }}
+        EXPECTED_DIGEST: ${{ inputs.expected-digest }}
         DRY_RUN: ${{ inputs.dry-run }}
         INPUT_REGISTRY_USER: ${{ inputs.registry-user }}
         INPUT_REGISTRY_PASSWORD: ${{ inputs.registry-password }}
       run: |
         set -euo pipefail
         [ -n "$IMAGE_REF" ] || { echo "registry-self-test: image-ref is required" >&2; exit 2; }
+        case "$IMAGE_REF" in
+          *@*)
+            # Digest ref: no repository:tag to derive aliases from; allow only
+            # together with expected-digest (single-ref check degenerates to it).
+            if [ -n "$ADDITIONAL_TAGS" ]; then
+              echo "registry-self-test: additional-tags need a tag-qualified image-ref" >&2; exit 2
+            fi ;;
+        esac
 
-        # Single source of truth for the plan: echoed to the log and recorded
-        # under runner temp so the caller's verification step can assert it.
-        cmd="crane manifest $IMAGE_REF"
-        echo "$cmd"
-        printf '%s\n' "$cmd" > "$RUNNER_TEMP/registry-self-test-command.txt"
+        # Collect the ref list (primary first, bare aliases joined to its repo).
+        refs=("$IMAGE_REF")
+        if [ -n "$ADDITIONAL_TAGS" ] && [[ "$IMAGE_REF" != *@* ]]; then
+          [[ "${IMAGE_REF##*/}" == *:* ]] || { echo "registry-self-test: image-ref must be tag-qualified to expand aliases: $IMAGE_REF" >&2; exit 2; }
+          repo="${IMAGE_REF%:*}"
+          while IFS= read -r t; do
+            t="${t#"${t%%[![:space:]]*}"}"; t="${t%"${t##*[![:space:]]}"}"
+            [ -n "$t" ] || continue
+            [[ "$t" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]] || { echo "registry-self-test: additional-tags must be bare tags (no repository/digest): '$t'" >&2; exit 2; }
+            refs+=("$repo:$t")
+          done < <(printf '%s\n' "$ADDITIONAL_TAGS" | tr ',' '\n')
+        fi
 
+        # Legacy mode: single ref, no digest expectation → exact v13 behavior.
+        if [ "${#refs[@]}" -eq 1 ] && [ -z "$EXPECTED_DIGEST" ]; then
+          cmd="crane manifest $IMAGE_REF"
+          echo "$cmd"
+          printf '%s\n' "$cmd" > "$RUNNER_TEMP/registry-self-test-command.txt"
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "registry-self-test: dry-run; no registry contact"
+            exit 0
+          fi
+          user="${INPUT_REGISTRY_USER:-${REGISTRY_USER:-}}"
+          password="${INPUT_REGISTRY_PASSWORD:-${REGISTRY_PASSWORD:-}}"
+          if [ -n "$user" ] || [ -n "$password" ]; then
+            [ -n "$user" ] && [ -n "$password" ] || { echo "registry-self-test: registry-user and registry-password must both be supplied" >&2; exit 2; }
+            registry_host="${IMAGE_REF%%/*}"
+            [ -n "$registry_host" ] || { echo "registry-self-test: cannot determine registry host from $IMAGE_REF" >&2; exit 2; }
+            # Password goes over stdin, never on the command line or in the log.
+            printf '%s' "$password" | crane auth login "$registry_host" --username "$user" --password-stdin >/dev/null
+          fi
+          echo executed > "$RUNNER_TEMP/registry-self-test-executed"
+          crane manifest "$IMAGE_REF" >/dev/null
+          echo "registry-self-test: manifest for $IMAGE_REF retrieved OK"
+          exit 0
+        fi
+
+        # Digest mode: every ref is resolved and must agree.
+        cmd_lines="$(printf '%s\n' "${refs[@]}" | sed 's/^/crane digest /')"
+        echo "$cmd_lines"
+        printf '%s\n' "$cmd_lines" > "$RUNNER_TEMP/registry-self-test-command.txt"
         if [ "$DRY_RUN" = "true" ]; then
           echo "registry-self-test: dry-run; no registry contact"
           exit 0
         fi
-
         user="${INPUT_REGISTRY_USER:-${REGISTRY_USER:-}}"
         password="${INPUT_REGISTRY_PASSWORD:-${REGISTRY_PASSWORD:-}}"
         if [ -n "$user" ] || [ -n "$password" ]; then
           [ -n "$user" ] && [ -n "$password" ] || { echo "registry-self-test: registry-user and registry-password must both be supplied" >&2; exit 2; }
           registry_host="${IMAGE_REF%%/*}"
-          [ -n "$registry_host" ] || { echo "registry-self-test: cannot determine registry host from $IMAGE_REF" >&2; exit 2; }
-          # Password goes over stdin, never on the command line or in the log.
           printf '%s' "$password" | crane auth login "$registry_host" --username "$user" --password-stdin >/dev/null
         fi
-
         echo executed > "$RUNNER_TEMP/registry-self-test-executed"
-        crane manifest "$IMAGE_REF" >/dev/null
-        echo "registry-self-test: manifest for $IMAGE_REF retrieved OK"
+
+        base_digest=""
+        for ref in "${refs[@]}"; do
+          d="$(crane digest "$ref")"
+          printf 'registry-self-test: %s -> %s\n' "$ref" "$d"
+          if [ -n "$EXPECTED_DIGEST" ]; then
+            [ "$d" = "$EXPECTED_DIGEST" ] || { echo "registry-self-test: $ref resolves $d, expected $EXPECTED_DIGEST" >&2; exit 1; }
+          fi
+          if [ -z "$base_digest" ]; then
+            base_digest="$d"
+          elif [ "$d" != "$base_digest" ]; then
+            echo "registry-self-test: digest drift: $ref resolves $d, first ref resolved $base_digest" >&2; exit 1
+          fi
+        done
+        echo "digest=$base_digest" >> "$GITHUB_OUTPUT"
+        echo "registry-self-test: ${#refs[@]} ref(s) verified at $base_digest"

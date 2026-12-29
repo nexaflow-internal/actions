@@ -19,9 +19,9 @@ Public collection of GitHub Actions used by nexaflow CI. The set is a selective 
 | [`melange-build`](melange-build/) | nexaflow; replaces `make ci/build` | Build and index one melange package |
 | [`melange-lint`](melange-lint/) | nexaflow; replaces `make ci/lint` | Lint all melange manifests |
 | [`melange-test`](melange-test/) | nexaflow | Test one already-built melange package |
-| [`apko-publish`](apko-publish/) | nexaflow | Build and publish an apko image to an OCI registry |
+| [`apko-publish`](apko-publish/) | nexaflow | Build once and publish an apko image under a primary tag plus alias tags (same digest), with optional SOURCE_DATE_EPOCH |
 | [`cosign-attest`](cosign-attest/) | nexaflow | Sign an image, attest its SPDX SBOM, then verify both |
-| [`registry-self-test`](registry-self-test/) | nexaflow | Verify a published image manifest is retrievable (crane) |
+| [`registry-self-test`](registry-self-test/) | nexaflow | Verify a published image manifest is retrievable (crane); alias mode asserts every tag resolves to the same digest |
 | [`scan-grype`](scan-grype/) | nexaflow | Scan images by immutable digest with grype; JSON reports + step summary |
 | [`apk-upload-pool`](apk-upload-pool/) | nexaflow; replaces `make ci/upload-pool` | Publish built apks to the S3 pool |
 | [`apk-index-sync`](apk-index-sync/) | nexaflow | Publish the apk pool into a signed APKINDEX |

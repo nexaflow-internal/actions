@@ -48,13 +48,25 @@ into `tlog-entries` (and `search.sigstore.dev/?logIndex=N` for a human link), so
 party can independently confirm provenance without trusting your registry.
 
 The `openvex` alias maps to predicate type `https://openvex.dev/ns` in the
-registry (no version suffix). The artifact is stored under the cosign v2 default
-`<digest>.att` tag. To fetch it back to a file (e.g. for `grype --vex`, which
-cannot read a registry ref directly):
+registry (no version suffix).
+
+Storage format note (cosign v3): `cosign attest` defaults to
+`--new-bundle-format=true`, so each attestation is pushed as a Sigstore bundle
+OCI referrer (`application/vnd.dev.sigstore.bundle.v0.3+json`, annotation
+`dev.sigstore.bundle.predicateType`) — not the v2 `<digest>.att` tag. On v3,
+`cosign download attestation` prints the whole bundle and the in-toto statement
+is base64 inside `.dsseEnvelope.payload`; `jq -r '.predicate'` on the raw
+download returns `null`. Decode through the statement (the filter also covers
+the bare-envelope and v2 shapes):
 
 ```bash
 cosign download attestation --predicate-type 'https://openvex.dev/ns' <image-ref> \
-  | jq -r '.predicate' > <name>.from-oci.json
+  | jq -sr '
+      def stmt: if has("predicate") then .
+        elif has("dsseEnvelope") then (.dsseEnvelope.payload | @base64d | fromjson)
+        elif has("payload") then (.payload | @base64d | fromjson)
+        else error("unknown attestation shape") end;
+      first(.[] | stmt) | .predicate' > <name>.from-oci.json
 ```
 
 ## Rekor / tlog behaviour

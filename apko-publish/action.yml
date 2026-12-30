@@ -34,6 +34,15 @@ inputs:
     description: Directory where apko writes the SPDX SBOMs
     required: false
     default: out
+  provenance-inputs-path:
+    description: >-
+      Optional path where the build phase writes the SLSA provenance input
+      record (apko config sha256, resolved APKINDEX sha256s and input apks from
+      `apko lock`). Empty (default) keeps the action's previous behaviour.
+      The attest job consumes this file from an artifact, never from build
+      workspace state.
+    required: false
+    default: ''
   apk-repo-base-url:
     description: Base URL of the apk repository (APK_REPO_BASE_URL repo variable)
     required: true
@@ -82,6 +91,7 @@ runs:
         SOURCE_DATE_EPOCH_IN: ${{ inputs.source-date-epoch }}
         ARCH: ${{ inputs.arch }}
         SBOM_PATH: ${{ inputs.sbom-path }}
+        PROVENANCE_INPUTS_PATH: ${{ inputs.provenance-inputs-path }}
         REPO_BASE: ${{ inputs.apk-repo-base-url }}
         DRY_RUN: ${{ inputs.dry-run }}
         INPUT_REGISTRY_USER: ${{ inputs.registry-user }}
@@ -173,7 +183,8 @@ runs:
 
         cred_dir="$(mktemp -d)"
         out_file="$(mktemp)"
-        trap 'rm -rf "$cred_dir"; rm -f "$out_file"' EXIT
+        provenance_lock=""
+        trap 'rm -rf "$cred_dir"; rm -f "$out_file" "${provenance_lock:-}"' EXIT
         auth="$(printf '%s:%s' "$user" "$password" | base64 | tr -d '\n')"
         printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$registry_host" "$auth" > "$cred_dir/config.json"
         chmod 600 "$cred_dir/config.json"
@@ -183,12 +194,37 @@ runs:
         # apko moves SBOM files into this directory; it does not create it.
         mkdir -p "$SBOM_PATH"
 
+        # Capture the build's resolved input graph while we are still in the
+        # build phase. The attest job consumes the uploaded artifact; it never
+        # reaches back into this job's workspace or cache.
+        if [ -n "$PROVENANCE_INPUTS_PATH" ]; then
+          provenance_lock="$(mktemp)"
+          lock_flags=(
+            --arch "$ARCH"
+            --repository-append "$base/main"
+            --repository-append "$base/bootstrap/stage3"
+            --keyring-append "$base/keyring/nexaflow.rsa.pub"
+            --output "$provenance_lock"
+          )
+          apko lock "${lock_flags[@]}" "$CONFIG"
+        fi
+
         echo "apko-publish: publishing ${#refs[@]} ref(s): ${refs[*]}"
         set +e
         apko publish "${flags[@]}" "$CONFIG" "${refs[@]}" 2>&1 | tee "$out_file"
         rc=${PIPESTATUS[0]}
         set -e
         [ "$rc" -eq 0 ] || { echo "apko-publish: apko publish failed (rc=$rc)" >&2; exit "$rc"; }
+
+        if [ -n "$PROVENANCE_INPUTS_PATH" ]; then
+          python3 "${{ github.action_path }}/provenance_inputs.py" \
+            --lock "$provenance_lock" \
+            --config "$CONFIG" \
+            --arch "$ARCH" \
+            --base-url "$base" \
+            --out "$PROVENANCE_INPUTS_PATH"
+          rm -f "$provenance_lock"
+        fi
 
         shopt -s nullglob
         sboms=("$SBOM_PATH"/*.spdx.json)

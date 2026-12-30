@@ -10,8 +10,12 @@ rclone/curl.
   entries: `fixture-alpha-1.0-r0` and `fixture-beta-2.0-r0`.
 - `fixture-alpha-1.0-r0.apk`, `fixture-beta-2.0-r0.apk` — placeholders for the
   two indexed objects (check A must pass).
+- `fixture-alpha-1.0-r0.attest.tar.gz`, `fixture-beta-2.0-r0.attest.tar.gz` —
+  signed-provenance placeholders for the two indexed apks (check F must pass).
 - `fixture-orphan-3.0-r0.apk` — present in the pool, absent from the index:
   check B must report exactly one orphan but must not fail the action.
+- `fixture-orphan-3.0-r0.attest.tar.gz` — provenance without an index entry:
+  check B's provenance accounting reports exactly one provenance orphan.
 - `withdrawn-packages.txt` — comment lines plus two names absent from the
   index (check C must pass).
 - `nexaflow.rsa.pub` — stand-in for the served keyring file; in a dry run the
@@ -22,4 +26,5 @@ rclone/curl.
 - `generate.sh` — regenerates the apks and `APKINDEX.tar.gz` in place; the
   remaining files are checked in as text.
 
-Expected dry-run summary: 2 index entries, 1 pool orphan.
+Expected dry-run summary: 2 index entries, 1 pool orphan, 1 provenance orphan,
+0 missing provenance.

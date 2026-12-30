@@ -62,6 +62,7 @@ EOF
 chmod +x "$tmp/bin/melange" "$tmp/bin/rclone"
 
 printf 'fixture\n' > "$tmp/repo/x86_64/ca-certs-1.0-r0.apk"
+printf 'fixture\n' > "$tmp/repo/x86_64/ca-certs-1.0-r0.attest.tar.gz"
 printf 'name: ca-certs\n' > "$tmp/ca-certs.yaml"
 
 export PATH="$tmp/bin:$PATH"
@@ -87,6 +88,10 @@ if grep -q 'exists in pool with size 0' "$tmp/out.txt"; then
 fi
 if ! grep -q 'PUT ca-certs-1.0-r0.apk' "$tmp/out.txt"; then
   echo "FAIL: missing object was not uploaded" >&2
+  exit 1
+fi
+if ! grep -q 'PUT ca-certs-1.0-r0.attest.tar.gz' "$tmp/out.txt"; then
+  echo "FAIL: provenance object was not uploaded" >&2
   exit 1
 fi
 if [ "$rc" -ne 0 ]; then

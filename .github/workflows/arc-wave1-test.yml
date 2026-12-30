@@ -179,6 +179,8 @@ jobs:
       - name: verify melange-build artifacts
         run: |
           test -f "$RUNNER_TEMP/apk-repo/x86_64/hello-fixture-1.0.0-r0.apk"
+          test -f "$RUNNER_TEMP/apk-repo/x86_64/hello-fixture-1.0.0-r0.attest.tar.gz"
+          test -s "$RUNNER_TEMP/apk-repo/x86_64/hello-fixture-1.0.0-r0.attest.tar.gz"
           test -f "$RUNNER_TEMP/apk-repo/x86_64/APKINDEX.tar.gz"
           test ! -e "$RUNNER_TEMP/keyring/ci.rsa"
           ls -l "$RUNNER_TEMP/apk-repo/x86_64/"
@@ -212,6 +214,7 @@ jobs:
             ca-certificates-doc-20261020-r3.apk \
             java-cacerts-20261020-r3.apk; do
             printf 'fixture\n' > "$repo/$apk"
+            printf 'provenance fixture\n' > "$repo/${apk%.apk}.attest.tar.gz"
           done
           ls -l "$repo"
 
@@ -582,6 +585,9 @@ jobs:
           fixture=tests/fixtures/reconcile
           for f in APKINDEX.tar.gz fixture-alpha-1.0-r0.apk \
             fixture-beta-2.0-r0.apk fixture-orphan-3.0-r0.apk \
+            fixture-alpha-1.0-r0.attest.tar.gz \
+            fixture-beta-2.0-r0.attest.tar.gz \
+            fixture-orphan-3.0-r0.attest.tar.gz \
             withdrawn-packages.txt nexaflow.rsa.pub; do
             test -f "$fixture/$f"
           done
@@ -615,15 +621,21 @@ jobs:
           INDEX_ENTRIES: ${{ steps.reconcile.outputs.index-entries }}
           POOL_ORPHANS: ${{ steps.reconcile.outputs.pool-orphans }}
           MANIFEST_GAPS: ${{ steps.reconcile.outputs.manifest-gaps }}
+          PROV_MISSING: ${{ steps.reconcile.outputs.provenance-missing }}
+          PROV_ORPHANS: ${{ steps.reconcile.outputs.provenance-orphans }}
         run: |
           set -euo pipefail
           echo "index entries: $INDEX_ENTRIES"
           echo "pool orphans (report): $POOL_ORPHANS"
+          echo "provenance orphans (report): $PROV_ORPHANS"
+          echo "provenance missing (fail): $PROV_MISSING"
           echo "manifest gaps: $MANIFEST_GAPS"
           test "$INDEX_ENTRIES" = 2
           test "$POOL_ORPHANS" = 1
+          test "$PROV_MISSING" = 0
+          test "$PROV_ORPHANS" = 1
           test "$MANIFEST_GAPS" = 0
-          echo "apk-reconcile: dry-run A-E verification OK (no S3 env supplied)"
+          echo "apk-reconcile: dry-run A-F verification OK (no S3 env supplied)"
 
   apk-reconcile-manifest-gap:
     runs-on: nexaflow-default
@@ -655,6 +667,44 @@ jobs:
           test "$MANIFEST_GAPS" = 1
           echo "$MANIFEST_GAPS_LIST" | grep -q 'fixture-missing-9.9.0-r0'
           echo "apk-reconcile: FAIL[E] verified for fixture-missing-9.9.0-r0"
+
+  apk-reconcile-provenance-missing:
+    runs-on: nexaflow-default
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: prepare pool missing one provenance tarball
+        shell: bash
+        run: |
+          set -euo pipefail
+          pool="$RUNNER_TEMP/reconcile-missing-prov"
+          rm -rf "$pool"
+          cp -a tests/fixtures/reconcile "$pool"
+          rm -f "$pool/fixture-alpha-1.0-r0.attest.tar.gz"
+
+      - name: apk-reconcile with missing provenance
+        id: missing
+        continue-on-error: true
+        uses: ./apk-reconcile
+        with:
+          base-url: https://dl.nexaflow.by
+          arch: x86_64
+          expected-keyring-sha256: 07ebd09bdbb3b28435b3fba48d42c7527ea27023d2a7da1d9d66800fa5c7efd5
+          dry-run: 'true'
+          dry-run-pool-path: ${{ runner.temp }}/reconcile-missing-prov
+          manifests-dir: tests/fixtures/reconcile/manifests-ok
+
+      - name: verify FAIL[F] is loud
+        shell: bash
+        env:
+          MISSING_OUTCOME: ${{ steps.missing.outcome }}
+          PROV_MISSING: ${{ steps.missing.outputs.provenance-missing }}
+        run: |
+          set -euo pipefail
+          test "$MISSING_OUTCOME" = failure
+          test "$PROV_MISSING" = 1
+          echo "apk-reconcile: FAIL[F] verified for fixture-alpha-1.0-r0.attest.tar.gz"
 
   setup-apko:
     runs-on: nexaflow-default
@@ -1007,6 +1057,48 @@ jobs:
           test ! -e "$RUNNER_TEMP/cosign-attest-executed"
           echo "cosign-attest: vex-path dry-run assertions OK (openvex planned, no network writes)"
 
+      - name: cosign-attest dry run with provenance-path
+        id: cosign-attest-provenance
+        uses: ./cosign-attest
+        with:
+          image-ref: registry.invalid/nexaflow/hello:ci-test
+          signing-key: ${{ runner.temp }}/cosign-attest-keys/cosign.key
+          verify-key: ${{ runner.temp }}/cosign-attest-keys/cosign.pub
+          sbom-path: out/sbom-x86_64.spdx.json
+          provenance-path: tests/fixtures/provenance/slsa-statement.json
+          password: throwaway-password
+          dry-run: 'true'
+
+      - name: verify provenance-path commands and statement unwrapping
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmdfile="$RUNNER_TEMP/cosign-attest-commands.txt"
+          test -f "$cmdfile"
+          cmd="$(cat "$cmdfile")"
+          echo "$cmd"
+          # SBOM plan stays; provenance is additive.
+          printf '%s\n' "$cmd" | grep -F -- '--type https://spdx.dev/Document'
+          # Always the full SLSA URI, never the broken cosign v3 alias.
+          printf '%s\n' "$cmd" | grep -F -- '--type https://slsa.dev/provenance/v1'
+          ! printf '%s\n' "$cmd" | grep -F -- '--type slsaprovenance1'
+          printf '%s\n' "$cmd" | grep -F -- 'cosign verify-attestation --key' | grep -F -- '--type https://slsa.dev/provenance/v1'
+          # cosign wraps its --predicate file into a fresh Statement, so the
+          # action validates the full SLSA Statement and hands cosign only the
+          # predicate object (no nested Statement).
+          pred="$RUNNER_TEMP/cosign-attest/provenance.predicate.json"
+          test -s "$pred"
+          jq -e '
+            has("_type") == false and
+            .buildDefinition.buildType == "https://github.com/nexaflow-internal/containers/.github/workflows/publish.yml@refs/heads/main" and
+            .runDetails.builder.id == "https://nexaflow.by/builders/arc-gha" and
+            .runDetails.metadata.invocationId == "123456789"
+          ' "$pred" >/dev/null
+          # sign, sbom, provenance bundles (no VEX for this call)
+          test "$(printf '%s\n' "$cmd" | grep -oF -- '--bundle ' | wc -l | tr -d ' ')" = 3
+          test ! -e "$RUNNER_TEMP/cosign-attest-executed"
+          echo "cosign-attest: provenance-path dry-run assertions OK (full URI, unwrapped predicate)"
+
       - name: remove throwaway cosign keys
         if: always()
         shell: bash
@@ -1342,6 +1434,7 @@ jobs:
           repo="$REPOSITORY_PATH/$ARCH"
           test -d "$repo"
           test -f "$repo/hello-failtest-1.0.0-r0.apk"
+          test -s "$repo/hello-failtest-1.0.0-r0.attest.tar.gz"
           test -f "$repo/APKINDEX.tar.gz"
           test "$ARCH" = "x86_64"
           test "$APK_COUNT" = "1"

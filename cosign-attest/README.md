@@ -1,8 +1,9 @@
 # cosign-attest
 
 Sign a container image with cosign, attest its SPDX SBOM, optionally attach an
-OpenVEX VEX document, and verify everything back. Keys are staged under
-`$RUNNER_TEMP` and removed in an `always()` cleanup step.
+OpenVEX VEX document and/or a SLSA v1 build-provenance attestation, and verify
+everything back. Keys are staged under `$RUNNER_TEMP` and removed in an
+`always()` cleanup step.
 
 ## Inputs
 
@@ -13,6 +14,7 @@ OpenVEX VEX document, and verify everything back. Keys are staged under
 | `verify-key` | yes | — | Path to the cosign public key used for verification. |
 | `sbom-path` | no | `out/sbom-x86_64.spdx.json` | Path to the SPDX SBOM document to attest. |
 | `vex-path` | no | `''` | Path to a **bare** OpenVEX document (`@context: https://openvex.dev/ns/v0.2.0`, `@id` keys) to attach as an `openvex` attestation. When empty the action is SBOM-only. |
+| `provenance-path` | no | `''` | Path to an in-toto Statement v1 with `predicateType: https://slsa.dev/provenance/v1` (or a bare SLSA v1 predicate object). The action validates it, passes only its predicate object to `cosign attest --type https://slsa.dev/provenance/v1 --predicate <file>`, and verifies it. When empty no provenance attestation is planned. |
 | `password` | no | `''` | Password for the encrypted private key (not needed for dry-run). |
 | `tlog` | no | `true` | Notarize each sign/attest in Rekor. Explicitly pinned (cosign v3 default, but a future default flip must not silently drop the witness). `false` ⇒ registry-local only, no bundle. |
 | `rekor-url` | no | `''` | Rekor instance. Empty ⇒ cosign's default public good instance (`https://rekor.sigstore.dev`). Set for a self-hosted/private witness. |
@@ -24,7 +26,7 @@ OpenVEX VEX document, and verify everything back. Keys are staged under
 
 | Output | Description |
 | --- | --- |
-| `tlog-entries` | JSON array `{kind, logIndex, logId, integratedTime, bundle}` for `sign`/`sbom`/`vex`. Empty `[]` when `tlog=false` or the log is unreachable. Publish as the audit trail; `logIndex` resolves at `https://search.sigstore.dev/?logIndex=<logIndex>`. |
+| `tlog-entries` | JSON array `{kind, logIndex, logId, integratedTime, bundle}` for `sign`/`sbom`/`vex`/`provenance`. Empty `[]` when `tlog=false` or the log is unreachable. Publish as the audit trail; `logIndex` resolves at `https://search.sigstore.dev/?logIndex=<logIndex>`. |
 | `bundle-dir` | The directory written (echo of the input) so callers can upload it as an artifact. |
 
 ## What it runs
@@ -38,6 +40,27 @@ When `vex-path` is non-empty, additionally (after the SBOM steps, fail-fast):
 
 5. `cosign attest --tlog-upload=<tlog> [--rekor-url=<url>] [--bundle <dir>/<name>.vex.bundle.json] --key <key> --type openvex --predicate <vex-path> <image-ref>`
 6. `cosign verify-attestation --key <pub> --type openvex <image-ref>`
+
+When `provenance-path` is non-empty, additionally:
+
+7. `cosign attest --tlog-upload=<tlog> [--rekor-url=<url>] [--bundle <dir>/<name>.provenance.bundle.json] --key <key> --type https://slsa.dev/provenance/v1 --predicate <validated-predicate-file> <image-ref>`
+8. `cosign verify-attestation --key <pub> --type https://slsa.dev/provenance/v1 <image-ref>`
+
+### SLSA provenance note
+
+`cosign attest --predicate` always builds its own outer in-toto Statement v1
+(subject + digest from the image reference, `predicateType` from `--type`) and
+copies the file's JSON as the `predicate` object. Passing a complete in-toto
+Statement as `--predicate` would therefore nest a second Statement and produce
+invalid SLSA. This action accepts a complete SLSA Statement (the reproducible
+audit record), validates `subject`/`predicateType`/`buildDefinition`/`runDetails`,
+and feeds cosign `.predicate`; a bare SLSA predicate object is passed through.
+The final attached statement is a valid SLSA v1 Statement with the image digest
+as its subject.
+
+The predicate type is always the full URI `https://slsa.dev/provenance/v1`.
+Do not use the `slsaprovenance1` shorthand: cosign v3 predicate-type aliases are
+broken in the same way as the `spdx` alias (see `containers/docs/ci-cd-plan.md`).
 
 ## Rekor witness
 
@@ -81,10 +104,12 @@ environment (as `containers/.github/workflows/publish.yml` does), otherwise
 
 ## Backward compatibility
 
-Omitting `vex-path` (or passing `''`) reproduces `cosign-attest@v13` exactly:
-same plan recorded to `$RUNNER_TEMP/cosign-attest-commands.txt`, same commands,
-same `dry-run` short-circuit. Only images that actually ship a VEX document
-should pass `vex-path`; callers commonly gate it on file existence.
+Omitting `vex-path` and `provenance-path` (or passing `''`) reproduces the
+SBOM-only plan exactly: same plan recorded to
+`$RUNNER_TEMP/cosign-attest-commands.txt`, same commands, same `dry-run`
+short-circuit. Only images that actually ship a VEX document should pass
+`vex-path`; callers commonly gate it on file existence. Provenance is additive
+and uses the same `COSIGN_KEY`, Rekor tlog/bundles and verification rails.
 
 ## Versioning
 

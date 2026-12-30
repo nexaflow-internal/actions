@@ -16,19 +16,19 @@ Public collection of GitHub Actions used by nexaflow CI. The set is a selective 
 | [`setup-cosign`](setup-cosign/) | nexaflow; installs `sigstore/cosign` | Install cosign |
 | [`setup-crane`](setup-crane/) | nexaflow; installs `google/go-containerregistry` crane | Install crane |
 | [`setup-grype`](setup-grype/) | nexaflow; installs `anchore/grype` | Install grype |
-| [`melange-build`](melange-build/) | nexaflow; replaces `make ci/build` | Build and index one melange package |
+| [`melange-build`](melange-build/) | nexaflow; replaces `make ci/build` | Build, index and emit signed SLSA provenance for one melange package |
 | [`melange-lint`](melange-lint/) | nexaflow; replaces `make ci/lint` | Lint all melange manifests |
 | [`melange-test`](melange-test/) | nexaflow | Test one already-built melange package |
 | [`apko-publish`](apko-publish/) | nexaflow | Build once and publish an apko image under a primary tag plus alias tags (same digest), with optional SOURCE_DATE_EPOCH |
-| [`cosign-attest`](cosign-attest/) | nexaflow | Sign an image, attest its SPDX SBOM, then verify both |
+| [`cosign-attest`](cosign-attest/) | nexaflow | Sign an image, attest its SPDX SBOM (and optional OpenVEX / SLSA provenance), then verify |
 | [`registry-self-test`](registry-self-test/) | nexaflow | Verify a published image manifest is retrievable (crane); alias mode asserts every tag resolves to the same digest |
 | [`ci-tag-sweep`](ci-tag-sweep/) | nexaflow | Best-effort delete of transient CI image tags via Harbor API (tag-only, manifest untouched); idempotent, never fails the caller |
 | [`image-promote`](image-promote/) | nexaflow | Promote an existing image digest to primary + alias tags via crane copy (no rebuild); asserts source and every target resolve to the same digest |
 | [`scan-grype`](scan-grype/) | nexaflow | Scan images by immutable digest with grype (attached OpenVEX applied when present); JSON reports + step summary |
-| [`apk-upload-pool`](apk-upload-pool/) | nexaflow; replaces `make ci/upload-pool` | Publish built apks to the S3 pool |
+| [`apk-upload-pool`](apk-upload-pool/) | nexaflow; replaces `make ci/upload-pool` | Publish built apks and their `.attest.tar.gz` provenance to the S3 pool |
 | [`apk-index-sync`](apk-index-sync/) | nexaflow | Publish the apk pool into a signed APKINDEX |
 | [`apk-publish-index`](apk-publish-index/) | nexaflow; replaces `make ci/publish-index` | Publish the apk pool into a signed APKINDEX |
-| [`apk-reconcile`](apk-reconcile/) | nexaflow; replaces `make ci/reconcile` | Read-only nightly pool/index invariant check |
+| [`apk-reconcile`](apk-reconcile/) | nexaflow; replaces `make ci/reconcile` | Read-only nightly pool/index invariant check, including provenance presence |
 | [`catalog-snapshot`](catalog-snapshot/) | nexaflow | Stage and sync the frozen catalog snapshot to Garage |
 | [`reports-snapshot`](reports-snapshot/) | nexaflow | Upload grype/SBOM/meta reports to the Garage reports/ prefix (non-destructive copy) |
 

@@ -14,6 +14,8 @@ for apk in \
   fixture-beta-2.0-r0.apk \
   fixture-orphan-3.0-r0.apk; do
   printf 'fixture placeholder for %s\n' "$apk" > "$pool/$apk"
+  printf 'fixture provenance placeholder for %s\n' "${apk%.apk}.attest.tar.gz" \
+    > "$pool/${apk%.apk}.attest.tar.gz"
 done
 
 cat > "$pool/APKINDEX" <<'EOF'

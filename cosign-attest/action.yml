@@ -1,5 +1,5 @@
 name: cosign-attest
-description: Sign an image, attest its SPDX SBOM (and optionally an OpenVEX document) with cosign, then verify both
+description: Sign an image, attest its SPDX SBOM (and optionally an OpenVEX document and/or SLSA build provenance) with cosign, then verify them
 
 inputs:
   image-ref:
@@ -17,6 +17,14 @@ inputs:
     default: out/sbom-x86_64.spdx.json
   vex-path:
     description: Path to a bare OpenVEX document to attach as an openvex attestation. When empty (default) the action behaves exactly as v13 — SBOM only.
+    required: false
+    default: ''
+  provenance-path:
+    description: >-
+      Optional path to an in-toto Statement v1 with predicateType
+      https://slsa.dev/provenance/v1 (or a bare SLSA provenance predicate) to
+      attach as a build-provenance attestation. When empty (default) the action
+      behaves as before.
     required: false
     default: ''
   password:
@@ -91,6 +99,7 @@ runs:
         IMAGE_REF: ${{ inputs.image-ref }}
         SBOM_PATH: ${{ inputs.sbom-path }}
         VEX_PATH: ${{ inputs.vex-path }}
+        PROVENANCE_PATH: ${{ inputs.provenance-path }}
         TLOG: ${{ inputs.tlog }}
         REKOR_URL: ${{ inputs.rekor-url }}
         BUNDLE_DIR: ${{ inputs.bundle-dir }}
@@ -102,6 +111,39 @@ runs:
         key="$keydir/cosign.key"
         pub="$keydir/cosign.pub"
         predicate_type="https://spdx.dev/Document"
+        provenance_predicate_type="https://slsa.dev/provenance/v1"
+
+        # cosign attest constructs the outer in-toto statement itself from a
+        # predicate file. Accept a full SLSA Statement v1 from the caller (the
+        # reproducible audit record) after validating it and handing cosign its
+        # predicate object, or a bare predicate as-is. Never use an alias for
+        # the predicate type: cosign 3.x aliases are broken (see SPDX note in
+        # docs/ci-cd-plan.md).
+        provenance_predicate=""
+        if [[ -n "$PROVENANCE_PATH" ]]; then
+          [[ -s "$PROVENANCE_PATH" ]] || { echo "::error::provenance-path is set but the file is missing or empty: $PROVENANCE_PATH" >&2; exit 1; }
+          if jq -e --arg pt "$provenance_predicate_type" '
+                ._type == "https://in-toto.io/Statement/v1" and
+                .predicateType == $pt and
+                (.subject | type == "array" and length > 0) and
+                (.predicate | type == "object") and
+                (.predicate.buildDefinition.buildType | type == "string") and
+                (.predicate.runDetails.builder.id | type == "string") and
+                (.predicate.runDetails.metadata.invocationId | type == "string")
+              ' "$PROVENANCE_PATH" >/dev/null 2>&1; then
+            mkdir -p "$keydir"
+            provenance_predicate="$keydir/provenance.predicate.json"
+            jq -c '.predicate' "$PROVENANCE_PATH" > "$provenance_predicate"
+          elif jq -e '
+                (.buildDefinition | type == "object") and
+                (.runDetails | type == "object")
+              ' "$PROVENANCE_PATH" >/dev/null 2>&1; then
+            provenance_predicate="$PROVENANCE_PATH"
+          else
+            echo "::error::provenance-path must be an in-toto Statement v1 with predicateType $provenance_predicate_type (or a SLSA provenance predicate): $PROVENANCE_PATH" >&2
+            exit 1
+          fi
+        fi
 
         # cosign v3 --tlog-upload defaults to true, but pin it explicitly so a
         # future default flip (or a signing-config change) cannot silently drop the
@@ -124,8 +166,9 @@ runs:
           sign_bundle="$BUNDLE_DIR/${ARTIFACT}.sign.bundle.json"
           sbom_bundle="$BUNDLE_DIR/${ARTIFACT}.sbom.bundle.json"
           vex_bundle="$BUNDLE_DIR/${ARTIFACT}.vex.bundle.json"
+          provenance_bundle="$BUNDLE_DIR/${ARTIFACT}.provenance.bundle.json"
         else
-          sign_bundle=""; sbom_bundle=""; vex_bundle=""
+          sign_bundle=""; sbom_bundle=""; vex_bundle=""; provenance_bundle=""
         fi
         bundle_arg() { if [[ -n "${1:-}" ]]; then printf -- '--bundle %s ' "$1"; fi; }
 
@@ -156,6 +199,15 @@ runs:
           } >> "$cmds_file"
         fi
 
+        if [[ -n "$PROVENANCE_PATH" ]]; then
+          prov_attest_cmd="cosign attest $tlog_flag $rekor_flag $(bundle_arg "$provenance_bundle")--key $key --type $provenance_predicate_type --predicate $provenance_predicate $IMAGE_REF"
+          prov_verify_cmd="cosign verify-attestation --key $pub --type $provenance_predicate_type $IMAGE_REF"
+          {
+            printf '%s\n' "$prov_attest_cmd"
+            printf '%s\n' "$prov_verify_cmd"
+          } >> "$cmds_file"
+        fi
+
         echo "cosign-attest: planned commands:"
         cat "$cmds_file"
 
@@ -181,13 +233,18 @@ runs:
           cosign verify-attestation --key "$pub" --type openvex "$IMAGE_REF"
         fi
 
+        if [[ -n "$PROVENANCE_PATH" ]]; then
+          cosign attest  $tlog_flag $rekor_flag $(bundle_arg "$provenance_bundle") --key "$key" --type "$provenance_predicate_type" --predicate "$provenance_predicate" "$IMAGE_REF"
+          cosign verify-attestation --key "$pub" --type "$provenance_predicate_type" "$IMAGE_REF"
+        fi
+
         # Extract the Rekor entries from the written bundles into a single JSON map
         # (kind -> first tlog entry) so the caller can publish them as the audit trail.
         entries="[]"
         if [[ -n "$bundle_flag" ]] && command -v jq >/dev/null 2>&1; then
           tmp="$RUNNER_TEMP/cosign-attest-tlog.jsonl"
           : > "$tmp"
-          for pair in "sign:$sign_bundle" "sbom:$sbom_bundle" "vex:$vex_bundle"; do
+          for pair in "sign:$sign_bundle" "sbom:$sbom_bundle" "vex:$vex_bundle" "provenance:$provenance_bundle"; do
             kind="${pair%%:*}"; f="${pair#*:}"
             [[ -n "$f" && -s "$f" ]] || continue
             jq -c --arg kind "$kind" '

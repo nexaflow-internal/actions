@@ -1,0 +1,44 @@
+{
+  "_type": "https://in-toto.io/Statement/v1",
+  "subject": [
+    {
+      "name": "registry.invalid/nexaflow/hello@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "digest": {
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    }
+  ],
+  "predicateType": "https://slsa.dev/provenance/v1",
+  "predicate": {
+    "buildDefinition": {
+      "buildType": "https://github.com/nexaflow-internal/containers/.github/workflows/publish.yml@refs/heads/main",
+      "externalParameters": {
+        "config": "images/hello/apko/hello.yaml",
+        "variant": "hello",
+        "sourceDateEpoch": 1767139200
+      },
+      "internalParameters": {
+        "apkoVersion": "1.4.17",
+        "arch": "x86_64"
+      },
+      "resolvedDependencies": [
+        {
+          "uri": "git+https://github.com/nexaflow-internal/containers@0000000000000000000000000000000000000000",
+          "digest": {
+            "gitCommit": "0000000000000000000000000000000000000000"
+          }
+        }
+      ]
+    },
+    "runDetails": {
+      "builder": {
+        "id": "https://nexaflow.by/builders/arc-gha"
+      },
+      "metadata": {
+        "invocationId": "123456789",
+        "startedOn": "2026-12-30T00:00:00Z",
+        "finishedOn": "2026-12-30T00:05:00Z"
+      }
+    }
+  }
+}

@@ -199,6 +199,7 @@ runs:
           --out-dir "$REPOSITORY_PATH"
           --workspace-dir "$WORKSPACE_DIR/build-ws/$PACKAGE"
           --source-dir "./$PACKAGE"
+          --generate-provenance
         )
         if [ "$CLEANUP" = "true" ]; then args+=(--cleanup); fi
         IFS=',' read -r -a env_files <<< "$ENV_FILES"

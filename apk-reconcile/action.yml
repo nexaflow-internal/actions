@@ -40,6 +40,12 @@ outputs:
   manifest-gaps-list:
     description: Space-separated name-version-epoch strings missing from the index
     value: ${{ steps.reconcile.outputs.manifest-gaps-list }}
+  provenance-missing:
+    description: Number of indexed apks whose signed .attest.tar.gz is absent from the pool (check F, fail)
+    value: ${{ steps.reconcile.outputs.provenance-missing }}
+  provenance-orphans:
+    description: Number of pool provenance objects absent from the index (report only)
+    value: ${{ steps.reconcile.outputs.provenance-orphans }}
 
 runs:
   using: composite
@@ -98,6 +104,18 @@ runs:
         mkdir "$tmp/x"
         rc=0
 
+        pool_object_exists() {
+          local obj="$1" json count
+          if [ "$DRY_RUN" = "true" ]; then
+            [ -f "$pool_src/$obj" ]
+            return
+          fi
+          json=$("${RCLONE[@]}" size --json "$remote/$obj" 2>/dev/null) || return 1
+          # rclone reports a missing object as {"bytes":0,"count":0} with exit 0.
+          count=$(printf '%s' "$json" | jq -r '.count // 0' 2>/dev/null) || count=0
+          [ "${count:-0}" -gt 0 ]
+        }
+
         # make ci/reconcile: A — every index entry has a pool object.
         if [ "$DRY_RUN" = "true" ]; then
           cp "$pool_src/APKINDEX.tar.gz" "$tmp/APKINDEX.tar.gz" \
@@ -108,18 +126,19 @@ runs:
         fi
         tar xzf "$tmp/APKINDEX.tar.gz" -C "$tmp/x"
         awk '/^P:/{p=substr($0,3)} /^V:/{v=substr($0,3)} /^$/{if(p!=""){print p"-"v".apk"; p=""; v=""}} END{if(p!="")print p"-"v".apk"}' "$tmp/x/APKINDEX" | sort -u > "$tmp/list"
+        sed 's/\.apk$/.attest.tar.gz/' "$tmp/list" | sort -u > "$tmp/indexed-prov"
 
         count=0; while read -r name; do
           count=$((count+1))
-          if [ "$DRY_RUN" = "true" ]; then
-            [ -f "$pool_src/$name" ] || { echo "FAIL[A]: index -> $name: object missing in pool" >&2; rc=1; }
-          else
-            "${RCLONE[@]}" size --json "$remote/$name" >/dev/null 2>&1 \
-              || { echo "FAIL[A]: index -> $name: object missing in pool" >&2; rc=1; }
+          if ! pool_object_exists "$name"; then
+            echo "FAIL[A]: index -> $name: object missing in pool" >&2
+            rc=1
           fi
         done < "$tmp/list"
 
         # make ci/reconcile: B — pool orphans, report only (never repair).
+        # Provenance tarballs are accounted separately from apks so a missing
+        # or extra attestation is visible without being mistaken for an apk.
         if [ "$DRY_RUN" = "true" ]; then
           (
             cd "$pool_src"
@@ -127,11 +146,20 @@ runs:
             apks=(*.apk)
             if [ "${#apks[@]}" -gt 0 ]; then printf '%s\n' "${apks[@]}"; fi
           ) | sort -u > "$tmp/pool"
+          (
+            cd "$pool_src"
+            shopt -s nullglob
+            provs=(*.attest.tar.gz)
+            if [ "${#provs[@]}" -gt 0 ]; then printf '%s\n' "${provs[@]}"; fi
+          ) | sort -u > "$tmp/pool-prov"
         else
           "${RCLONE[@]}" lsf "$remote/" 2>/dev/null | grep '\.apk$' | sort -u > "$tmp/pool" || true
+          "${RCLONE[@]}" lsf "$remote/" 2>/dev/null | grep '\.attest\.tar\.gz$' | sort -u > "$tmp/pool-prov" || true
         fi
         comm -23 "$tmp/pool" "$tmp/list" | sed 's/^/orphan[B]: /' > "$tmp/orphans"
         if [ -s "$tmp/orphans" ]; then cat "$tmp/orphans"; fi
+        comm -23 "$tmp/pool-prov" "$tmp/indexed-prov" | sed 's/^/orphan[B-provenance]: /' > "$tmp/orphans-prov"
+        if [ -s "$tmp/orphans-prov" ]; then cat "$tmp/orphans-prov"; fi
 
         # make ci/reconcile: C — withdrawn names must be absent from the index.
         if [ "$DRY_RUN" = "true" ]; then
@@ -148,6 +176,19 @@ runs:
             fi
           done < "$withdrawn"
         fi
+
+        # make ci/reconcile: F — every indexed apk has its signed provenance
+        # tarball alongside it in the pool (melange --generate-provenance).
+        # Missing provenance fails: an immutable apk without its attestation
+        # is a supply-chain gap, not a transient warning.
+        prov_missing=0
+        while read -r prov; do
+          if ! pool_object_exists "$prov"; then
+            echo "FAIL[F]: index -> $prov: provenance missing in pool" >&2
+            prov_missing=$((prov_missing + 1))
+            rc=1
+          fi
+        done < "$tmp/indexed-prov"
 
         # make ci/reconcile: D — served .pub sha256, WARN-only when no expected value.
         if [ -n "$EXPECTED_KEYRING_SHA256" ]; then
@@ -197,18 +238,21 @@ runs:
         [ "$gaps" -eq 0 ] || rc=1
 
         orphans=$(wc -l < "$tmp/orphans" | tr -d ' ')
+        prov_orphans=$(wc -l < "$tmp/orphans-prov" | tr -d ' ')
         echo "apk-reconcile: $count index entries ($ARCH)"
         # Outputs let a caller assert the same numbers that go into the step
         # summary; GITHUB_STEP_SUMMARY itself is scoped to this step.
         if [ -n "${GITHUB_OUTPUT:-}" ]; then
           printf 'index-entries=%s\n' "$count" >> "$GITHUB_OUTPUT"
           printf 'pool-orphans=%s\n' "$orphans" >> "$GITHUB_OUTPUT"
+          printf 'provenance-orphans=%s\n' "$prov_orphans" >> "$GITHUB_OUTPUT"
+          printf 'provenance-missing=%s\n' "$prov_missing" >> "$GITHUB_OUTPUT"
           printf 'manifest-gaps=%s\n' "$gaps" >> "$GITHUB_OUTPUT"
           printf 'manifest-gaps-list=%s\n' "$gaps_list" >> "$GITHUB_OUTPUT"
         fi
         if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-          printf '### reconcile %s\n\n- index entries: %s\n- pool orphans (report): %s\n- manifest gaps (fail): %s\n' \
-            "$ARCH" "$count" "$orphans" "$gaps" >> "$GITHUB_STEP_SUMMARY"
+          printf '### reconcile %s\n\n- index entries: %s\n- pool orphans (report): %s\n- provenance orphans (report): %s\n- provenance missing (fail): %s\n- manifest gaps (fail): %s\n' \
+            "$ARCH" "$count" "$orphans" "$prov_orphans" "$prov_missing" "$gaps" >> "$GITHUB_STEP_SUMMARY"
           [ -z "$gaps_list" ] || printf '\nMissing from index: %s\n' "$gaps_list" >> "$GITHUB_STEP_SUMMARY"
         fi
         exit "$rc"

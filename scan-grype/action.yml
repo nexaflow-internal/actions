@@ -8,9 +8,15 @@ description: |
   workflow artifact is the caller's decision (naming/retention are
   per-repo policy).
 
+  Each target's OpenVEX attestation (predicate https://openvex.dev/ns) is
+  detached from the resolved digest with cosign, decoded (cosign v3 wraps the
+  in-toto statement in a base64 DSSE payload) into a local file, and passed to
+  grype via --vex. Images without a VEX attestation are scanned without
+  suppression.
+
 # Policy stays in the caller: which images to scan and how to name/keep the
 # reports. Mechanism lives here: pinned toolchain, auth staging, digest
-# resolution, grype invocation, VEX config-file convention, summary.
+# resolution, attached-VEX extraction, grype invocation, summary.
 
 inputs:
   targets:
@@ -18,7 +24,7 @@ inputs:
       JSON array of scan targets, one entry per immutable variant, e.g.
       [{"slug":"jre-25","name":"jre","ref":"registry.nexaflow.by/nexaflow/jre:latest"}]
       slug keys the report filenames and must be unique within the run;
-      name selects the optional VEX document (<vex-dir>/<name>.openvex.json).
+      name is the catalog image name carried through to meta/summary.
     required: true
   registry-user:
     description: Registry username for private pulls (empty for anonymous)
@@ -36,13 +42,6 @@ inputs:
     description: grype config file to pass as -c
     required: false
     default: .grype.yaml
-  vex-dir:
-    description: |
-      Directory of per-image OpenVEX documents (images/<name> scanned with
-      --vex <vex-dir>/<name>.openvex.json when the file exists). Empty
-      (default) scans the raw baseline without suppression.
-    required: false
-    default: ''
   fail-on:
     description: |
       Grype severity gate (--fail-on), e.g. high. Empty (default) keeps the
@@ -116,7 +115,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        printf '%s' "$TARGETS" | jq -r '.[] | "dry-run: would crane digest \(.ref) then grype \(.slug)"'
+        printf '%s' "$TARGETS" | jq -r '.[] | "dry-run: would crane digest \(.ref), detach OpenVEX attestation, then grype \(.slug)"'
 
     - name: Setup grype
       if: inputs.dry-run != 'true'
@@ -131,6 +130,10 @@ runs:
       with:
         version: ${{ inputs.crane-version }}
         checksum: ${{ inputs.crane-checksum }}
+
+    - name: Setup cosign
+      if: inputs.dry-run != 'true'
+      uses: nexaflow-internal/actions/setup-cosign@v12
 
     # grype/crane pull OCI refs through the Docker keychain; stage creds the
     # same way the publish pipeline stages them for cosign.
@@ -156,13 +159,13 @@ runs:
       env:
         TARGETS: ${{ inputs.targets }}
         CONFIG: ${{ inputs.config }}
-        VEX_DIR: ${{ inputs.vex-dir }}
         FAIL_ON: ${{ inputs.fail-on }}
         GRYPE_ARGS: ${{ inputs.grype-args }}
         OUTPUT_DIR: ${{ inputs.output-dir }}
       shell: bash
       run: |
         set -euo pipefail
+        OPENVEX_PREDICATE='https://openvex.dev/ns'
         mkdir -p "$OUTPUT_DIR"
         : > "$RUNNER_TEMP/scan-failures.txt"
         : > "$RUNNER_TEMP/scan-digests.tsv"
@@ -184,10 +187,25 @@ runs:
           target="${ref%:*}@${digest}"
           args=(-c "$CONFIG" -o json)
           [ -z "$FAIL_ON" ] || args+=(--fail-on "$FAIL_ON")
-          vex=""
-          if [ -n "$VEX_DIR" ] && [ -f "$VEX_DIR/$name.openvex.json" ]; then
-            vex="$VEX_DIR/$name.openvex.json"
-            args+=(--vex "$vex")
+          # grype --vex needs a local file, not an OCI reference: detach the
+          # OpenVEX attestation attached to this exact digest and decode the
+          # in-toto/DSSE payload (base64 in cosign v3 bundle format). cosign
+          # exits non-zero when the image has no such attestation; then scan
+          # without suppression.
+          vex_file="$RUNNER_TEMP/scan-vex-${slug}.json"
+          if cosign download attestation --predicate-type "$OPENVEX_PREDICATE" "$target" 2>/dev/null \
+            | jq -sr '
+                def stmt: if has("predicate") then .
+                  elif has("dsseEnvelope") then (.dsseEnvelope.payload | @base64d | fromjson)
+                  elif has("payload") then (.payload | @base64d | fromjson)
+                  else error("unknown attestation shape") end;
+                first(.[] | stmt) | .predicate' > "$vex_file" && [ -s "$vex_file" ]; then
+            args+=(--vex "$vex_file")
+            vex=attached
+          else
+            rm -f "$vex_file"
+            vex=""
+            echo "no OpenVEX attestation for $slug; scanning without suppression"
           fi
           [ -z "$GRYPE_ARGS" ] || args+=($GRYPE_ARGS)
           echo "::group::$slug ($target)"
@@ -209,7 +227,6 @@ runs:
     - name: Summary
       if: inputs.dry-run != 'true' && always()
       env:
-        VEX_DIR: ${{ inputs.vex-dir }}
         OUTPUT_DIR: ${{ inputs.output-dir }}
       shell: bash
       run: |
@@ -218,7 +235,7 @@ runs:
         {
           echo '### grype scan'
           echo
-          [ -n "$VEX_DIR" ] && echo "VEX documents: \`$VEX_DIR\` (per image, when present)" || echo "VEX: not applied (raw baseline)"
+          echo "VEX: OpenVEX attestation attached to each digest (when present)"
           echo
           echo '| image | digest | critical | high | medium | low |'
           echo '|---|---|---:|---:|---:|---:|'

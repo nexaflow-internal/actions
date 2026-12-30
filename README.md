@@ -24,7 +24,7 @@ Public collection of GitHub Actions used by nexaflow CI. The set is a selective 
 | [`registry-self-test`](registry-self-test/) | nexaflow | Verify a published image manifest is retrievable (crane); alias mode asserts every tag resolves to the same digest |
 | [`ci-tag-sweep`](ci-tag-sweep/) | nexaflow | Best-effort delete of transient CI image tags via Harbor API (tag-only, manifest untouched); idempotent, never fails the caller |
 | [`image-promote`](image-promote/) | nexaflow | Promote an existing image digest to primary + alias tags via crane copy (no rebuild); asserts source and every target resolve to the same digest |
-| [`scan-grype`](scan-grype/) | nexaflow | Scan images by immutable digest with grype; JSON reports + step summary |
+| [`scan-grype`](scan-grype/) | nexaflow | Scan images by immutable digest with grype (attached OpenVEX applied when present); JSON reports + step summary |
 | [`apk-upload-pool`](apk-upload-pool/) | nexaflow; replaces `make ci/upload-pool` | Publish built apks to the S3 pool |
 | [`apk-index-sync`](apk-index-sync/) | nexaflow | Publish the apk pool into a signed APKINDEX |
 | [`apk-publish-index`](apk-publish-index/) | nexaflow; replaces `make ci/publish-index` | Publish the apk pool into a signed APKINDEX |

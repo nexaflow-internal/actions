@@ -45,7 +45,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: ensure wget
         run: |
@@ -83,7 +83,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: setup-go
         uses: ./setup-go
@@ -101,7 +101,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: setup-yam
         uses: ./setup-yam
@@ -117,7 +117,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: setup-rclone
         uses: ./setup-rclone
@@ -133,7 +133,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: setup-melange
         uses: ./setup-melange
@@ -147,7 +147,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: setup-bubblewrap
         uses: ./setup-bubblewrap
@@ -163,7 +163,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: melange-build
         uses: ./melange-build
@@ -189,7 +189,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: melange-lint
         uses: ./melange-lint
@@ -200,7 +200,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: prepare dry-run fixture
         run: |
@@ -235,7 +235,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: setup melange
         uses: nexaflow-internal/actions/setup-melange@v2
@@ -297,7 +297,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: setup melange
         uses: nexaflow-internal/actions/setup-melange@v2
@@ -343,7 +343,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: setup melange
         uses: nexaflow-internal/actions/setup-melange@v2
@@ -389,7 +389,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: setup melange
         uses: nexaflow-internal/actions/setup-melange@v2
@@ -432,7 +432,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: setup melange
         uses: nexaflow-internal/actions/setup-melange@v2
@@ -477,7 +477,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: setup melange
         uses: nexaflow-internal/actions/setup-melange@v2
@@ -531,7 +531,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: setup melange
         uses: nexaflow-internal/actions/setup-melange@v2
@@ -576,7 +576,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: verify reconcile fixture
         shell: bash
@@ -641,7 +641,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: apk-reconcile with a manifest absent from the index
         id: gap
@@ -672,7 +672,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: prepare pool missing one provenance tarball
         shell: bash
@@ -710,7 +710,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: run apko provenance inputs regression
         shell: bash
@@ -720,7 +720,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: setup-apko
         id: setup-apko
@@ -744,7 +744,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: setup-cosign
         id: setup-cosign
@@ -768,7 +768,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: setup-crane
         id: setup-crane
@@ -792,7 +792,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: setup-grype
         id: setup-grype
@@ -813,7 +813,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # Dry-run only: this repo is public and carries no registry secrets,
       # live scans against registry.nexaflow.by are exercised downstream
@@ -858,7 +858,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: apko-publish dry run
         id: apko-publish
@@ -898,7 +898,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: apko-publish dry run (aliases + SOURCE_DATE_EPOCH)
         id: multi
@@ -977,7 +977,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: prepare throwaway cosign keys
         shell: bash
@@ -1120,7 +1120,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: registry-self-test dry run
         id: registry-self-test
@@ -1196,7 +1196,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: ci-tag-sweep dry run
         id: sweep
@@ -1245,7 +1245,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: catalog-snapshot dry run (forced sync failure)
         id: catalog-snapshot-fail
@@ -1334,7 +1334,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: melange-test local mode (dry run)
         id: melange-test-local
@@ -1410,7 +1410,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: stage apko.yaml fixture
         shell: bash
@@ -1463,7 +1463,7 @@ jobs:
     runs-on: nexaflow-default
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: image-promote dry run
         id: promote

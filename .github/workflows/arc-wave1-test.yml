@@ -706,6 +706,16 @@ jobs:
           test "$PROV_MISSING" = 1
           echo "apk-reconcile: FAIL[F] verified for fixture-alpha-1.0-r0.attest.tar.gz"
 
+  apko-provenance-inputs:
+    runs-on: nexaflow-default
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: run apko provenance inputs regression
+        shell: bash
+        run: bash tests/apko-provenance-inputs.sh
+
   setup-apko:
     runs-on: nexaflow-default
     steps:

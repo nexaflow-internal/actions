@@ -30,6 +30,7 @@ Public collection of GitHub Actions used by nexaflow CI. The set is a selective 
 | [`apk-publish-index`](apk-publish-index/) | nexaflow; replaces `make ci/publish-index` | Publish the apk pool into a signed APKINDEX |
 | [`apk-reconcile`](apk-reconcile/) | nexaflow; replaces `make ci/reconcile` | Read-only nightly pool/index invariant check |
 | [`catalog-snapshot`](catalog-snapshot/) | nexaflow | Stage and sync the frozen catalog snapshot to Garage |
+| [`reports-snapshot`](reports-snapshot/) | nexaflow | Upload grype/SBOM/meta reports to the Garage reports/ prefix (non-destructive copy) |
 
 ## Versioning
 

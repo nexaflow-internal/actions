@@ -1,0 +1,133 @@
+name: reports-snapshot
+description: |
+  Upload per-image site reports (grype scans, SPDX SBOMs, meta sidecars) to
+  the Garage snapshot bucket under the reports/ prefix.
+
+  Uses `rclone copy`, never `sync`: publish runs are path-filtered and the
+  weekly scan only refreshes a subset of images, so a partial upload must
+  update its own files without deleting reports for every other image.
+  Flat layout contract (consumed by site scripts/build-data.mjs):
+    reports/grype-<slug>.json
+    reports/meta-<slug>.json
+    reports/sbom-<slug>.spdx.json
+
+inputs:
+  bucket:
+    description: S3 bucket holding the snapshot and reports prefixes
+    required: false
+    default: ''
+  endpoint:
+    description: S3 endpoint (https://host or http://host:port); https:// is stripped for rclone
+    required: false
+    default: ''
+  access-key-id:
+    description: S3 access key id
+    required: false
+    default: ''
+  secret-access-key:
+    description: S3 secret access key
+    required: false
+    default: ''
+  region:
+    description: SigV4 region of the Garage S3 endpoint
+    required: false
+    default: garage
+  source-path:
+    description: Directory containing the flat report files to upload
+    required: false
+    default: .
+  dry-run:
+    description: Stage and print the exact rclone command without contacting S3
+    required: false
+    default: 'false'
+
+outputs:
+  uploaded:
+    description: 'true only when the reports upload succeeded (or was simulated in dry-run)'
+    value: ${{ steps.upload.outputs.uploaded }}
+
+runs:
+  using: composite
+  steps:
+    - name: Setup rclone
+      uses: nexaflow-internal/actions/setup-rclone@v12
+
+    - name: Upload reports
+      id: upload
+      shell: bash
+      env:
+        BUCKET: ${{ inputs.bucket }}
+        ENDPOINT: ${{ inputs.endpoint }}
+        ACCESS_KEY_ID: ${{ inputs.access-key-id }}
+        SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
+        REGION: ${{ inputs.region }}
+        SOURCE_PATH: ${{ inputs.source-path }}
+        DRY_RUN: ${{ inputs.dry-run }}
+      run: |
+        set -euo pipefail
+
+        [ -n "$SOURCE_PATH" ] || { echo "reports-snapshot: source-path is required" >&2; echo "uploaded=false" >> "$GITHUB_OUTPUT"; exit 2; }
+        [ -d "$SOURCE_PATH" ] || { echo "reports-snapshot: source-path not found: $SOURCE_PATH" >&2; echo "uploaded=false" >> "$GITHUB_OUTPUT"; exit 1; }
+
+        # Refuse to publish an empty directory: that would look like a
+        # successful report refresh while updating nothing.
+        shopt -s nullglob
+        reports=("$SOURCE_PATH"/grype-*.json "$SOURCE_PATH"/meta-*.json "$SOURCE_PATH"/sbom-*.spdx.json)
+        shopt -u nullglob
+        [ "${#reports[@]}" -gt 0 ] || { echo "reports-snapshot: no report files in $SOURCE_PATH" >&2; echo "uploaded=false" >> "$GITHUB_OUTPUT"; exit 1; }
+
+        if [ "$DRY_RUN" != "true" ]; then
+          for v in BUCKET ENDPOINT ACCESS_KEY_ID SECRET_ACCESS_KEY; do
+            val="${!v:-}"
+            [ -n "$val" ] || { echo "reports-snapshot: $v is required (S3 endpoint/bucket/credentials)" >&2; echo "uploaded=false" >> "$GITHUB_OUTPUT"; exit 2; }
+          done
+        fi
+
+        S3_HOST="$(printf '%s' "$ENDPOINT" | sed -E -e 's|^https://||' -e 's|/*$||')"
+        export RCLONE_CONFIG_NEXAFLOW_TYPE=s3
+        export RCLONE_CONFIG_NEXAFLOW_PROVIDER=Other
+        export RCLONE_CONFIG_NEXAFLOW_ENDPOINT="$S3_HOST"
+        export RCLONE_CONFIG_NEXAFLOW_REGION="${REGION:-garage}"
+        export RCLONE_CONFIG_NEXAFLOW_ACCESS_KEY_ID="${ACCESS_KEY_ID:-}"
+        export RCLONE_CONFIG_NEXAFLOW_SECRET_ACCESS_KEY="${SECRET_ACCESS_KEY:-}"
+        export RCLONE_CONFIG_NEXAFLOW_FORCE_PATH_STYLE=true
+        export RCLONE_CONFIG_NEXAFLOW_NO_CHECK_BUCKET=true
+        remote="nexaflow:$BUCKET/reports"
+
+        # Never log credentials; record only non-secret settings.
+        envfile="$RUNNER_TEMP/reports-snapshot-rclone-env.txt"
+        {
+          echo "RCLONE_CONFIG_NEXAFLOW_TYPE=$RCLONE_CONFIG_NEXAFLOW_TYPE"
+          echo "RCLONE_CONFIG_NEXAFLOW_PROVIDER=$RCLONE_CONFIG_NEXAFLOW_PROVIDER"
+          echo "RCLONE_CONFIG_NEXAFLOW_ENDPOINT=$RCLONE_CONFIG_NEXAFLOW_ENDPOINT"
+          echo "RCLONE_CONFIG_NEXAFLOW_REGION=$RCLONE_CONFIG_NEXAFLOW_REGION"
+          echo "RCLONE_CONFIG_NEXAFLOW_FORCE_PATH_STYLE=$RCLONE_CONFIG_NEXAFLOW_FORCE_PATH_STYLE"
+          echo "RCLONE_CONFIG_NEXAFLOW_NO_CHECK_BUCKET=$RCLONE_CONFIG_NEXAFLOW_NO_CHECK_BUCKET"
+        } > "$envfile"
+        cat "$envfile"
+
+        rclone_cmd=(rclone copy)
+        if [ "$DRY_RUN" = "true" ]; then
+          rclone_cmd+=(--dry-run)
+        fi
+        rclone_cmd+=(--contimeout=10s --timeout=60s --retries 1 --low-level-retries 2)
+        rclone_cmd+=("$SOURCE_PATH/" "$remote/")
+        cmd="$(printf '%s ' "${rclone_cmd[@]}")"
+        cmd="${cmd% }"
+        printf '%s\n' "$cmd" | tee "$RUNNER_TEMP/reports-snapshot-command.txt"
+        echo "reports-snapshot: ${#reports[@]} file(s) from $SOURCE_PATH -> $remote/"
+
+        if [ "$DRY_RUN" = "true" ]; then
+          echo "reports-snapshot: dry run — no S3 writes"
+          echo uploaded=true >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        if "${rclone_cmd[@]}"; then
+          echo uploaded=true >> "$GITHUB_OUTPUT"
+          echo "reports-snapshot: reports uploaded to $remote/"
+        else
+          echo "reports-snapshot: rclone copy failed; site dispatch must not fire" >&2
+          echo uploaded=false >> "$GITHUB_OUTPUT"
+          exit 1
+        fi

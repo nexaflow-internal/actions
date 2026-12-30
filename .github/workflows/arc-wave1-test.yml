@@ -30,6 +30,7 @@ on:
       - 'apk-index-sync/**'
       - 'apk-reconcile/**'
       - 'catalog-snapshot/**'
+      - 'reports-snapshot/**'
       - 'tests/fixtures/**'
       - 'tests/fixtures/apko/**'
       - 'tests/fixtures/snapshot/**'

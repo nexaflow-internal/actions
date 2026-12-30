@@ -1,18 +1,18 @@
 name: scan-grype
 description: |
-  Scan OCI images with grype by immutable digest. Expects a list of targets
-  (JSON array of {slug,name,ref}), resolves each ref through crane, writes
-  scan-<slug>.json / meta-<slug>.json reports plus a severity table in the
-  step summary. Registry credentials are staged into a temporary
-  DOCKER_CONFIG and scrubbed afterwards. Uploading the reports as a
-  workflow artifact is the caller's decision (naming/retention are
-  per-repo policy).
+  Scan OCI images with grype by immutable published digest. Expects a list of
+  targets (JSON array of {slug,name,ref}), resolves each ref through crane to
+  the tag/index digest used for publication, writes scan-<slug>.json /
+  meta-<slug>.json reports plus a severity table in the step summary. Registry
+  credentials are staged into a temporary DOCKER_CONFIG and scrubbed
+  afterwards. Uploading the reports as a workflow artifact is the caller's
+  decision (naming/retention are per-repo policy).
 
   Each target's OpenVEX attestation (predicate https://openvex.dev/ns) is
-  detached from the resolved digest with cosign, decoded (cosign v3 wraps the
-  in-toto statement in a base64 DSSE payload) into a local file, and passed to
-  grype via --vex. Images without a VEX attestation are scanned without
-  suppression.
+  detached from the resolved published digest with cosign, decoded (cosign v3
+  wraps the in-toto statement in a base64 DSSE payload) into a local file, and
+  passed to grype via --vex. Images without a VEX attestation are scanned
+  without suppression.
 
 # Policy stays in the caller: which images to scan and how to name/keep the
 # reports. Mechanism lives here: pinned toolchain, auth staging, digest
@@ -42,6 +42,14 @@ inputs:
     description: grype config file to pass as -c
     required: false
     default: .grype.yaml
+  platform:
+    description: |
+      OCI platform passed to grype as --platform. The scan target stays the
+      published tag/index digest, because cosign attestations (SBOM/OpenVEX)
+      are attached to that digest, not to the arch-specific child manifest.
+      Empty omits --platform and lets grype choose.
+    required: false
+    default: linux/amd64
   fail-on:
     description: |
       Grype severity gate (--fail-on), e.g. high. Empty (default) keeps the
@@ -112,10 +120,12 @@ runs:
       if: inputs.dry-run == 'true'
       env:
         TARGETS: ${{ inputs.targets }}
+        PLATFORM: ${{ inputs.platform }}
       shell: bash
       run: |
         set -euo pipefail
-        printf '%s' "$TARGETS" | jq -r '.[] | "dry-run: would crane digest \(.ref), detach OpenVEX attestation, then grype \(.slug)"'
+        printf '%s' "$TARGETS" | jq -r --arg platform "$PLATFORM" \
+          '.[] | "dry-run: would crane digest \(.ref) (published index digest), detach OpenVEX attestation, then grype \(.slug) with platform=\($platform)"'
 
     - name: Setup grype
       if: inputs.dry-run != 'true'
@@ -159,6 +169,7 @@ runs:
       env:
         TARGETS: ${{ inputs.targets }}
         CONFIG: ${{ inputs.config }}
+        PLATFORM: ${{ inputs.platform }}
         FAIL_ON: ${{ inputs.fail-on }}
         GRYPE_ARGS: ${{ inputs.grype-args }}
         OUTPUT_DIR: ${{ inputs.output-dir }}
@@ -176,7 +187,7 @@ runs:
           slug=$(printf '%s' "$row" | jq -r '.slug')
           name=$(printf '%s' "$row" | jq -r '.name')
           ref=$(printf '%s' "$row" | jq -r '.ref')
-          digest=$(timeout 60s crane digest --platform linux/amd64 "$ref" 2>/dev/null || true)
+          digest=$(timeout 60s crane digest "$ref" 2>/dev/null || true)
           if [[ "$digest" != sha256:* ]]; then
             echo "crane digest lookup failed for $ref" >> "$RUNNER_TEMP/scan-failures.txt"
             failed=$((failed+1))
@@ -184,14 +195,18 @@ runs:
           fi
           # ${ref%:*} strips the tag; the digest is authoritative. Refs with
           # a port in the host part are not expected by this convention.
+          # Do not resolve the arch child digest here: cosign signatures and
+          # SBOM/OpenVEX referrers are attached to the published tag/index
+          # digest. Architecture selection is grype's --platform job.
           target="${ref%:*}@${digest}"
           args=(-c "$CONFIG" -o json)
+          [ -z "$PLATFORM" ] || args+=(--platform "$PLATFORM")
           [ -z "$FAIL_ON" ] || args+=(--fail-on "$FAIL_ON")
           # grype --vex needs a local file, not an OCI reference: detach the
-          # OpenVEX attestation attached to this exact digest and decode the
-          # in-toto/DSSE payload (base64 in cosign v3 bundle format). cosign
-          # exits non-zero when the image has no such attestation; then scan
-          # without suppression.
+          # OpenVEX attestation attached to this exact published digest and
+          # decode the in-toto/DSSE payload (base64 in cosign v3 bundle
+          # format). cosign exits non-zero when the image has no such
+          # attestation; then scan without suppression.
           vex_file="$RUNNER_TEMP/scan-vex-${slug}.json"
           if cosign download attestation --predicate-type "$OPENVEX_PREDICATE" "$target" 2>/dev/null \
             | jq -sr '
@@ -228,6 +243,7 @@ runs:
       if: inputs.dry-run != 'true' && always()
       env:
         OUTPUT_DIR: ${{ inputs.output-dir }}
+        PLATFORM: ${{ inputs.platform }}
       shell: bash
       run: |
         set -euo pipefail
@@ -235,6 +251,8 @@ runs:
         {
           echo '### grype scan'
           echo
+          echo "Scan target: published tag/index digest (cosign attestation target)"
+          [ -n "$PLATFORM" ] && echo "Platform selector: \`$PLATFORM\`"
           echo "VEX: OpenVEX attestation attached to each digest (when present)"
           echo
           echo '| image | digest | critical | high | medium | low |'

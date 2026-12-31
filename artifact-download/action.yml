@@ -1,0 +1,117 @@
+name: artifact-download
+description: Download a run artifact through actions/download-artifact with bounded ECONNRESET retries
+
+inputs:
+  name:
+    description: Exact artifact name. Mutually exclusive with pattern and artifact-ids.
+    required: false
+    default: ''
+  pattern:
+    description: Artifact-name glob. Ignored when name or artifact-ids is set.
+    required: false
+    default: ''
+  artifact-ids:
+    description: Comma-separated artifact IDs. Mutually exclusive with name and pattern.
+    required: false
+    default: ''
+  path:
+    description: Destination path
+    required: true
+  merge-multiple:
+    description: Merge multiple downloaded artifacts directly into path
+    required: false
+    default: 'false'
+  run-id:
+    description: Workflow run containing the artifact (empty means current run)
+    required: false
+    default: ''
+  repository:
+    description: owner/repo containing the artifact (empty means current repo)
+    required: false
+    default: ''
+  github-token:
+    description: Token for another run/repository; not required for the current run
+    required: false
+    default: ''
+
+outputs:
+  download-path:
+    description: Path from the successful download attempt
+    value: ${{ steps.download-1.outputs.download-path || steps.download-2.outputs.download-path || steps.download-3.outputs.download-path }}
+  attempts:
+    description: Number of attempted downloads
+    value: ${{ steps.attempts.outputs.attempts }}
+
+runs:
+  using: composite
+  steps:
+    - name: Validate inputs
+      id: attempts
+      env:
+        DESTINATION: ${{ inputs.path }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        [ -n "$DESTINATION" ] || { echo "artifact-download: path is required" >&2; exit 2; }
+        printf 'attempts=1\n' >> "$GITHUB_OUTPUT"
+
+    - name: Download artifact (attempt 1)
+      id: download-1
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}
+        pattern: ${{ inputs.pattern }}
+        artifact-ids: ${{ inputs.artifact-ids }}
+        path: ${{ inputs.path }}
+        merge-multiple: ${{ inputs.merge-multiple }}
+        run-id: ${{ inputs.run-id }}
+        repository: ${{ inputs.repository }}
+        github-token: ${{ inputs.github-token }}
+
+    - name: Pause before attempt 2
+      if: steps.download-1.outcome == 'failure'
+      shell: bash
+      run: |
+        set -euo pipefail
+        printf 'attempts=2\n' >> "$GITHUB_OUTPUT"
+        echo "artifact-download: attempt 1 failed; backing off for 15s"
+        sleep 15
+
+    - name: Download artifact (attempt 2)
+      id: download-2
+      if: steps.download-1.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}
+        pattern: ${{ inputs.pattern }}
+        artifact-ids: ${{ inputs.artifact-ids }}
+        path: ${{ inputs.path }}
+        merge-multiple: ${{ inputs.merge-multiple }}
+        run-id: ${{ inputs.run-id }}
+        repository: ${{ inputs.repository }}
+        github-token: ${{ inputs.github-token }}
+
+    - name: Pause before attempt 3
+      if: steps.download-1.outcome == 'failure' && steps.download-2.outcome == 'failure'
+      shell: bash
+      run: |
+        set -euo pipefail
+        printf 'attempts=3\n' >> "$GITHUB_OUTPUT"
+        echo "artifact-download: attempt 2 failed; backing off for 45s"
+        sleep 45
+
+    - name: Download artifact (attempt 3)
+      id: download-3
+      if: steps.download-1.outcome == 'failure' && steps.download-2.outcome == 'failure'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}
+        pattern: ${{ inputs.pattern }}
+        artifact-ids: ${{ inputs.artifact-ids }}
+        path: ${{ inputs.path }}
+        merge-multiple: ${{ inputs.merge-multiple }}
+        run-id: ${{ inputs.run-id }}
+        repository: ${{ inputs.repository }}
+        github-token: ${{ inputs.github-token }}

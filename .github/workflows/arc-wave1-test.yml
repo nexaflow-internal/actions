@@ -14,6 +14,7 @@ on:
       - 'setup-apko/**'
       - 'setup-cosign/**'
       - 'artifact-upload/**'
+      - 'artifact-download/**'
       - 'cosign-attest/**'
       - 'setup-crane/**'
       - 'setup-grype/**'
@@ -806,6 +807,32 @@ jobs:
           test -n "$ARTIFACT_URL"
           grep -Fxq 'artifact-upload regression test' downloaded-artifact/payload.txt
           echo "artifact-upload: one-attempt upload and download regression OK"
+
+  artifact-download:
+    needs: artifact-upload
+    runs-on: nexaflow-default
+    steps:
+      - name: checkout
+        uses: actions/checkout@v7
+
+      - name: artifact-download
+        id: download
+        uses: ./artifact-download
+        with:
+          name: artifact-upload-${{ github.run_id }}
+          path: retried-download
+
+      - name: verify download outputs and content
+        shell: bash
+        env:
+          ATTEMPTS: ${{ steps.download.outputs.attempts }}
+          DOWNLOAD_PATH: ${{ steps.download.outputs.download-path }}
+        run: |
+          set -euo pipefail
+          test "$ATTEMPTS" = 1
+          test -n "$DOWNLOAD_PATH"
+          grep -Fxq 'artifact-upload regression test' retried-download/payload.txt
+          echo "artifact-download: one-attempt download regression OK"
 
   setup-crane:
     runs-on: nexaflow-default

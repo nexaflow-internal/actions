@@ -13,6 +13,7 @@ on:
       - 'setup-melange/**'
       - 'setup-apko/**'
       - 'setup-cosign/**'
+      - 'artifact-upload/**'
       - 'cosign-attest/**'
       - 'setup-crane/**'
       - 'setup-grype/**'
@@ -763,6 +764,48 @@ jobs:
           echo "$out" | grep -qE 'GitVersion:[[:space:]]+v3\.'
           test "$SETUP_COSIGN_VERSION" = "3.1.4"
           echo "setup-cosign: version output matches cosign version ($SETUP_COSIGN_VERSION)"
+
+  artifact-upload:
+    runs-on: nexaflow-default
+    steps:
+      - name: checkout
+        uses: actions/checkout@v7
+
+      - name: write artifact payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out/artifact-upload
+          printf 'artifact-upload regression test\n' > out/artifact-upload/payload.txt
+
+      - name: artifact-upload
+        id: upload
+        uses: ./artifact-upload
+        with:
+          name: artifact-upload-${{ github.run_id }}
+          path: out/artifact-upload/payload.txt
+          retention-days: '1'
+          if-no-files-found: error
+
+      - name: download uploaded artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: artifact-upload-${{ github.run_id }}
+          path: downloaded-artifact
+
+      - name: verify upload outputs and content
+        shell: bash
+        env:
+          ATTEMPTS: ${{ steps.upload.outputs.attempts }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          set -euo pipefail
+          test "$ATTEMPTS" = 1
+          test -n "$ARTIFACT_ID"
+          test -n "$ARTIFACT_URL"
+          grep -Fxq 'artifact-upload regression test' downloaded-artifact/payload.txt
+          echo "artifact-upload: one-attempt upload and download regression OK"
 
   setup-crane:
     runs-on: nexaflow-default

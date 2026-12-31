@@ -20,6 +20,7 @@ Public collection of GitHub Actions used by nexaflow CI. The set is a selective 
 | [`melange-lint`](melange-lint/) | nexaflow; replaces `make ci/lint` | Lint all melange manifests |
 | [`melange-test`](melange-test/) | nexaflow | Test one already-built melange package |
 | [`apko-publish`](apko-publish/) | nexaflow | Build once and publish an apko image under a primary tag plus alias tags (same digest), with optional SOURCE_DATE_EPOCH |
+| [`artifact-upload`](artifact-upload/) | nexaflow; wraps `actions/upload-artifact` | Upload a run artifact with bounded retries for Create/Finalize ECONNRESET failures |
 | [`cosign-attest`](cosign-attest/) | nexaflow | Sign an image, attest its SPDX SBOM (and optional OpenVEX / SLSA provenance), then verify |
 | [`registry-self-test`](registry-self-test/) | nexaflow | Verify a published image manifest is retrievable (crane); alias mode asserts every tag resolves to the same digest |
 | [`ci-tag-sweep`](ci-tag-sweep/) | nexaflow | Best-effort delete of transient CI image tags via Harbor API (tag-only, manifest untouched); idempotent, never fails the caller |

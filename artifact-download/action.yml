@@ -64,7 +64,7 @@ runs:
         pattern: ${{ inputs.pattern }}
         artifact-ids: ${{ inputs.artifact-ids }}
         path: ${{ inputs.path }}
-        merge-multiple: ${{ inputs.merge-multiple }}
+        merge-multiple: ${{ inputs.merge-multiple == 'true' }}
         run-id: ${{ inputs.run-id }}
         repository: ${{ inputs.repository }}
         github-token: ${{ inputs.github-token }}
@@ -88,7 +88,7 @@ runs:
         pattern: ${{ inputs.pattern }}
         artifact-ids: ${{ inputs.artifact-ids }}
         path: ${{ inputs.path }}
-        merge-multiple: ${{ inputs.merge-multiple }}
+        merge-multiple: ${{ inputs.merge-multiple == 'true' }}
         run-id: ${{ inputs.run-id }}
         repository: ${{ inputs.repository }}
         github-token: ${{ inputs.github-token }}
@@ -111,7 +111,7 @@ runs:
         pattern: ${{ inputs.pattern }}
         artifact-ids: ${{ inputs.artifact-ids }}
         path: ${{ inputs.path }}
-        merge-multiple: ${{ inputs.merge-multiple }}
+        merge-multiple: ${{ inputs.merge-multiple == 'true' }}
         run-id: ${{ inputs.run-id }}
         repository: ${{ inputs.repository }}
         github-token: ${{ inputs.github-token }}

@@ -58,7 +58,7 @@ runs:
         path: ${{ inputs.path }}
         retention-days: ${{ inputs.retention-days }}
         if-no-files-found: ${{ inputs.if-no-files-found }}
-        overwrite: ${{ inputs.overwrite }}
+        overwrite: ${{ inputs.overwrite == 'true' }}
 
     - name: Pause before attempt 2
       if: steps.upload-1.outcome == 'failure'
@@ -79,7 +79,7 @@ runs:
         path: ${{ inputs.path }}
         retention-days: ${{ inputs.retention-days }}
         if-no-files-found: ${{ inputs.if-no-files-found }}
-        overwrite: ${{ inputs.overwrite }}
+        overwrite: ${{ inputs.overwrite == 'true' }}
 
     - name: Pause before attempt 3
       if: steps.upload-1.outcome == 'failure' && steps.upload-2.outcome == 'failure'
@@ -98,4 +98,4 @@ runs:
         path: ${{ inputs.path }}
         retention-days: ${{ inputs.retention-days }}
         if-no-files-found: ${{ inputs.if-no-files-found }}
-        overwrite: ${{ inputs.overwrite }}
+        overwrite: ${{ inputs.overwrite == 'true' }}

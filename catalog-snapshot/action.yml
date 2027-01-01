@@ -76,7 +76,8 @@ runs:
 
         # Frozen layout (containers Makefile ci/snapshot-stage):
         # catalog.json + vex/** + images/<n>/apko/*.yaml
-        # plus images/<n>/versions.yaml when that image declares one.
+        # plus images/<n>/versions.yaml when that image declares one
+        # and images/<n>/README.md when it exists (site overview content).
         stage="$RUNNER_TEMP/snapshot"
         rm -rf "$stage"
         mkdir -p "$stage"
@@ -92,6 +93,11 @@ runs:
           if [ -f "$SOURCE_PATH/images/$n/versions.yaml" ]; then
             cp "$SOURCE_PATH/images/$n/versions.yaml" "$stage/images/$n/versions.yaml"
           fi
+        done
+        for r in "$SOURCE_PATH"/images/*/README.md; do
+          n="$(basename "$(dirname "$r")")"
+          mkdir -p "$stage/images/$n"
+          cp "$r" "$stage/images/$n/README.md"
         done
         shopt -u nullglob
 

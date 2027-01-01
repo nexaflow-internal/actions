@@ -1373,6 +1373,10 @@ jobs:
           grep -F -- 'images/jre/versions.yaml' "$layout"
           # python has no versions.yaml — only images that declare it are staged
           ! grep -F -- 'images/python/versions.yaml' "$layout"
+          # per-image README.md rides along for the site's overview pages
+          grep -F -- 'images/jre/README.md' "$layout"
+          # python has no README.md — the file is optional, absence must not fabricate one
+          ! grep -F -- 'images/python/README.md' "$layout"
           cmdfile="$RUNNER_TEMP/catalog-snapshot-command.txt"
           test -f "$cmdfile"
           cmd="$(cat "$cmdfile")"

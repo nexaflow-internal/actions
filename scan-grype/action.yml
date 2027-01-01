@@ -22,7 +22,7 @@ inputs:
   targets:
     description: |
       JSON array of scan targets, one entry per immutable variant, e.g.
-      [{"slug":"jre-25","name":"jre","ref":"registry.nexaflow.by/nexaflow/jre:latest"}]
+      [{"slug":"jre-25","name":"jre","ref":"images.nexaflow.by/nexaflow/jre:latest"}]
       slug keys the report filenames and must be unique within the run;
       name is the catalog image name carried through to meta/summary.
     required: true
@@ -37,7 +37,7 @@ inputs:
   registry-authority:
     description: Registry host the credentials above are for
     required: false
-    default: registry.nexaflow.by
+    default: images.nexaflow.by
   config:
     description: grype config file to pass as -c
     required: false

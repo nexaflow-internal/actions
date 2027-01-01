@@ -5,7 +5,7 @@ inputs:
   image-refs:
     description: >-
       Fully qualified image references to delete, one per line or
-      comma-separated (e.g. registry.nexaflow.by/development/jre:ci-…-pub).
+      comma-separated (e.g. images.nexaflow.by/development/jre:ci-…-pub).
       Missing tags/manifests are not an error — the sweep is idempotent.
     required: true
   registry-user:
